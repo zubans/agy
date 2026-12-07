@@ -276,8 +276,13 @@ func (r *Registry) probeBackend(ctx context.Context, b BackendConfig) ProbeResul
 
 func (r *Registry) checkToolAvailability(ctx context.Context, name string) (bool, string) {
 	switch name {
-	case "workspace_list_files", "workspace_read_text", "workspace_save_output", "image_info", "image_transform":
+	case "workspace_list_files", "workspace_read_text", "workspace_save_output", "image_info", "image_transform", "web_fetch":
 		return true, ""
+	case "web_search":
+		if b, ok := r.getBackend(ctx, "web_search"); ok && b.Enabled && b.BaseURL != "" {
+			return true, ""
+		}
+		return true, "DuckDuckGo fallback (set GATEWAY_SEARXNG_URL or Admin -> Tools -> web_search for SearXNG)"
 	case "audio_info":
 		if _, err := exec.LookPath("ffprobe"); err == nil {
 			return true, ""
@@ -361,6 +366,9 @@ func (r *Registry) registerDefaults() {
 	r.Register(&imageOCRTool{reg: r})
 	r.Register(&imageGenerateTool{reg: r})
 	r.Register(&imageRenderDiagramTool{reg: r})
+
+	r.Register(&webSearchTool{reg: r})
+	r.Register(&webFetchTool{reg: r})
 }
 
 func fileRecordToRef(rec storage.FileRecord) executor.GeneratedFileRef {

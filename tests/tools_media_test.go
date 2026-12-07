@@ -408,3 +408,158 @@ func TestMultimodalAndToolsEndToEnd(t *testing.T) {
 		t.Fatalf("/v1/images/generations failed: %d %s", imgStatus, imgBody)
 	}
 }
+
+func TestOpenAICompatWebSearchToolLoopEndToEnd(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+
+	// 1. Mock SearXNG returning JSON results.
+	searxSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/search" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"results": []map[string]any{
+				{
+					"title":   "Go Official Website",
+					"url":     "https://go.dev/",
+					"content": "Go is an open source programming language supported by Google.",
+					"engine":  "google",
+				},
+			},
+		})
+	}))
+	defer searxSrv.Close()
+
+	// 2. Mock llama-server (openai_compatible) emitting web_search tool_call on turn 1, then final answer on turn 2.
+	var sawToolResult bool
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"object": "list",
+				"data":   []map[string]any{{"id": "Qwen4-35B-A3B"}},
+			})
+		case "/v1/chat/completions":
+			var req struct {
+				Messages []map[string]any `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			for _, m := range req.Messages {
+				if m["role"] == "tool" {
+					if content, _ := m["content"].(string); strings.Contains(content, "https://go.dev/") {
+						sawToolResult = true
+					}
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if !sawToolResult {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"choices": []map[string]any{{
+						"finish_reason": "tool_calls",
+						"message": map[string]any{
+							"role":    "assistant",
+							"content": "",
+							"tool_calls": []map[string]any{{
+								"id":   "call_ws_1",
+								"type": "function",
+								"function": map[string]any{
+									"name":      "web_search",
+									"arguments": `{"query":"golang official website"}`,
+								},
+							}},
+						},
+					}},
+					"usage": map[string]any{"prompt_tokens": 20, "completion_tokens": 8, "total_tokens": 28},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{
+					"finish_reason": "stop",
+					"message": map[string]any{
+						"role":    "assistant",
+						"content": "Official Go website is https://go.dev/.",
+					},
+				}},
+				"usage": map[string]any{"prompt_tokens": 60, "completion_tokens": 12, "total_tokens": 72},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer llmSrv.Close()
+
+	db, err := storage.OpenSQLite(ctx, filepath.Join(root, "gw.db"))
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	defer db.Close()
+
+	enabledTrue := true
+	cfg := &config.Config{
+		Server:  config.ServerConfig{Listen: "127.0.0.1:0", ReadHeaderTimeoutSeconds: 10},
+		Storage: config.StorageConfig{Path: root, SQLitePath: filepath.Join(root, "gw.db"), MaxFileBytes: 10 * 1024 * 1024, QuotaBytes: 50 * 1024 * 1024},
+		Limits:  config.LimitsConfig{MaxGlobalProcesses: 4, MaxExecutorProcesses: 4, MaxUserProcesses: 4, MaxQueueSize: 8, MaxFilesPerTask: 10, MaxOutputBytes: 4 * 1024 * 1024},
+		Auth: config.AuthConfig{
+			Keys: []config.APIKeyConfig{{ID: "k1", OwnerID: "alice", Name: "Alice", Key: "alice-token", AllowedModels: []string{"*"}, MaxConcurrent: 4}},
+		},
+		Models: []config.ModelConfig{{
+			ID:             "qwen4-local",
+			Provider:       "openai_compatible",
+			BaseURL:        llmSrv.URL,
+			Enabled:        &enabledTrue,
+			TimeoutSeconds: 30,
+			MaxConcurrent:  4,
+		}},
+	}
+
+	authStore, _ := auth.NewStore(ctx, db, cfg.Auth.Keys)
+	fileStore, _ := storage.NewFileStore(db, root, cfg.Storage.MaxFileBytes, cfg.Storage.QuotaBytes, time.Hour)
+	sessMgr, _ := session.NewManager(db, root, 10*time.Second, time.Hour, time.Hour, true)
+	procMgr := process.NewManager(process.Limits{MaxGlobal: 4, MaxPerExecutor: 4, MaxPerUser: 4, MaxQueueSize: 8, QueueWaitTimeout: 10 * time.Second})
+	reg := executor.NewRegistry()
+	defaults.RegisterAll(reg, procMgr)
+	if err := reg.RegisterModels(cfg.Models); err != nil {
+		t.Fatalf("RegisterModels: %v", err)
+	}
+	poolStore := pools.NewStore(db.SQL())
+	toolReg := tools.NewRegistry(fileStore, tools.NewBackendStore(db.SQL()))
+
+	if _, err := toolReg.Store().UpsertBackend(ctx, tools.BackendConfig{
+		Key: "web_search", Name: "SearXNG", BaseURL: searxSrv.URL, Enabled: true,
+	}); err != nil {
+		t.Fatalf("UpsertBackend: %v", err)
+	}
+	if _, err := poolStore.UpsertPublishedModel(ctx, pools.PublishedModel{
+		ID:       "qwen4-web",
+		Kind:     "single",
+		Strategy: pools.StrategyPriorityOrder,
+		Enabled:  true,
+		Targets:  []pools.PublishedTarget{{ProviderID: "qwen4-local", ProviderModel: "Qwen4-35B-A3B", Priority: 1, Enabled: true}},
+	}); err != nil {
+		t.Fatalf("UpsertPublishedModel: %v", err)
+	}
+	if err := toolReg.Store().SetModelTools(ctx, "qwen4-web", []string{"web_search", "web_fetch"}); err != nil {
+		t.Fatalf("SetModelTools: %v", err)
+	}
+
+	router := api.NewRouter(api.Dependencies{
+		Config: cfg, StartedAt: time.Now(), Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		DB: db, Auth: authStore, Files: fileStore, Sessions: sessMgr, Registry: reg, Pools: poolStore, Tools: toolReg, ProcMgr: procMgr,
+	})
+	gw := httptest.NewServer(router)
+	defer gw.Close()
+
+	status, body := doJSONReq(t, http.MethodPost, gw.URL+"/v1/chat/completions", "alice-token", map[string]any{
+		"model":    "qwen4-web",
+		"messages": []map[string]any{{"role": "user", "content": "Find the official Go website"}},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("chat completions failed: %d %s", status, body)
+	}
+	if !sawToolResult || !strings.Contains(string(body), "https://go.dev/") {
+		t.Fatalf("expected SearXNG result forwarded to Qwen4 and returned in final answer, sawToolResult=%v body=%s", sawToolResult, body)
+	}
+}

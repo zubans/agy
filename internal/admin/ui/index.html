@@ -1096,7 +1096,7 @@ Gemini CLI:
     quickBar.appendChild(mk("div", { style: "font-size:12px;color:var(--muted);margin-bottom:6px;" }, "Быстро подставить пул однотипных провайдеров (например, все 3× agy):"));
     const qRow = mk("div", { class: "row" });
     const qType = mk("select");
-    for (const [val, lbl] of [["antigravity", "Все agy-*"], ["codex", "Все codex-*"], ["claude", "Все claude-*"], ["gemini", "Все gemini-*"], ["ollama", "Все ollama"]]) {
+    for (const [val, lbl] of [["antigravity", "Все agy-*"], ["codex", "Все codex-*"], ["claude", "Все claude-*"], ["gemini", "Все gemini-*"], ["ollama", "Все ollama"], ["openai_compatible", "Все openai_compatible"]]) {
       qType.appendChild(mk("option", { value: val }, lbl));
     }
     const qModel = mk("input", { type: "text", placeholder: "Модель провайдера (опц., напр. gemini-2.5-pro)", style: "flex:1;min-width:190px;" });
@@ -1296,8 +1296,8 @@ Gemini CLI:
       if (m.dynamic) idTd.appendChild(mk("span", { class: "pill muted" }, "dynamic"));
       tr.appendChild(idTd);
 
-      const target = m.provider === "ollama"
-        ? `${m.model} @ ${m.base_url}`
+      const target = (m.provider === "ollama" || m.provider === "openai_compatible")
+        ? `${m.model ? `${m.model} @ ` : ""}${m.base_url}`
         : m.worker_url
           ? `worker: ${m.worker_url}${m.model ? ` (${m.model})` : ""}`
           : (m.executable || m.model || "-");
@@ -1533,7 +1533,7 @@ Gemini CLI:
     form.appendChild(wrap("Timeout (сек)", fTimeout));
     form.appendChild(wrap("Max Concurrent", fMax));
     form.appendChild(wrap("Модель провайдера по умолчанию", fVariant));
-    if (m.provider === "ollama") form.appendChild(wrap("Ollama Base URL", fBaseURL));
+    if (m.provider === "ollama" || m.provider === "openai_compatible") form.appendChild(wrap("API Base URL", fBaseURL));
     if (m.worker_url) form.appendChild(wrap("Worker URL", fWorkerURL));
 
     const pubWrap = mk("div", { class: "field row" });
@@ -1550,7 +1550,7 @@ Gemini CLI:
         model: fVariant.value,
         public: fPublic.checked
       };
-      if (m.provider === "ollama") payload.base_url = fBaseURL.value;
+      if (m.provider === "ollama" || m.provider === "openai_compatible") payload.base_url = fBaseURL.value;
       if (m.worker_url) payload.worker_url = fWorkerURL.value;
       try {
         await api(`/models/${encodeURIComponent(m.id)}`, { method: "PATCH", json: payload });
@@ -1572,6 +1572,7 @@ Gemini CLI:
     const form = mk("form");
     const fProvider = mk("select");
     for (const [val, label] of [
+      ["openai_compatible", "openai_compatible (llama.cpp / vLLM / LM Studio / OpenAI API)"],
       ["ollama", "ollama (удалённый / локальный Ollama API)"],
       ["antigravity", "antigravity (Docker worker agy)"],
       ["claude", "claude (Docker worker claude)"],
@@ -1580,24 +1581,24 @@ Gemini CLI:
     ]) {
       fProvider.appendChild(mk("option", { value: val }, label));
     }
-    const fId = mk("input", { type: "text", placeholder: "remote-ollama или agy-4", required: true });
-    const fUrl = mk("input", { type: "text", value: "http://10.0.0.50:11434", placeholder: "http://10.0.0.50:11434" });
+    const fId = mk("input", { type: "text", placeholder: "qwen4-local, remote-ollama или agy-4", required: true });
+    const fUrl = mk("input", { type: "text", value: "", placeholder: "http://10.0.0.50:8081 или http://10.0.0.50:11434" });
     const fWorkerUrl = mk("input", { type: "text", placeholder: "http://agy-4:9090" });
-    const fModel = mk("input", { type: "text", placeholder: "qwen3 (для ollama обязательно, для CLI опционально)" });
+    const fModel = mk("input", { type: "text", placeholder: "qwen3 (для ollama обязательно, для openai_compatible/CLI опционально)" });
     const fTime = mk("input", { type: "number", value: 600, min: 1 });
     const fMax = mk("input", { type: "number", value: 4, min: 1 });
     const fPublic = mk("input", { type: "checkbox", checked: false });
     const wrap = (lbl, inp) => { const d = mk("div", { class: "field" }); d.appendChild(mk("label", {}, lbl)); d.appendChild(inp); return d; };
 
-    const baseField = wrap("Ollama Base URL", fUrl);
+    const baseField = wrap("API Base URL", fUrl);
     const workerField = wrap("Worker URL (http://service:9090)", fWorkerUrl);
     const syncFields = () => {
-      const isOllama = fProvider.value === "ollama";
-      baseField.style.display = isOllama ? "" : "none";
-      workerField.style.display = isOllama ? "none" : "";
-      fUrl.required = isOllama;
-      fWorkerUrl.required = !isOllama;
-      fModel.required = isOllama;
+      const isHTTP = fProvider.value === "ollama" || fProvider.value === "openai_compatible";
+      baseField.style.display = isHTTP ? "" : "none";
+      workerField.style.display = isHTTP ? "none" : "";
+      fUrl.required = isHTTP;
+      fWorkerUrl.required = !isHTTP;
+      fModel.required = fProvider.value === "ollama";
     };
     fProvider.onchange = syncFields;
     syncFields();
@@ -1626,7 +1627,7 @@ Gemini CLI:
         max_concurrent: parseInt(fMax.value, 10),
         public: fPublic.checked
       };
-      if (provider === "ollama") payload.base_url = fUrl.value.trim();
+      if (provider === "ollama" || provider === "openai_compatible") payload.base_url = fUrl.value.trim();
       else payload.worker_url = fWorkerUrl.value.trim();
       try {
         await api("/models", { method: "POST", json: payload });

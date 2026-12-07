@@ -260,13 +260,16 @@ func (r *Registry) ApplyOverrides(ctx context.Context, db *sql.DB) error {
 			}
 			var cfg config.ModelConfig
 			switch it.provider {
-			case "ollama":
-				if strings.TrimSpace(it.baseURL) == "" || strings.TrimSpace(it.model) == "" {
+			case "ollama", "openai_compatible":
+				if strings.TrimSpace(it.baseURL) == "" {
+					continue
+				}
+				if it.provider == "ollama" && strings.TrimSpace(it.model) == "" {
 					continue
 				}
 				cfg = config.ModelConfig{
 					ID:             it.id,
-					Provider:       "ollama",
+					Provider:       it.provider,
 					BaseURL:        it.baseURL,
 					Model:          it.model,
 					TimeoutSeconds: timeout,
@@ -318,7 +321,7 @@ func (r *Registry) ApplyOverrides(ctx context.Context, db *sql.DB) error {
 		if it.model != "" {
 			cfg.Model = it.model
 		}
-		if it.baseURL != "" && cfg.Provider == "ollama" {
+		if it.baseURL != "" && (cfg.Provider == "ollama" || cfg.Provider == "openai_compatible") {
 			cfg.BaseURL = it.baseURL
 		}
 		if it.workerURL != "" && cfg.WorkerURL != "" {
@@ -367,8 +370,8 @@ func (r *Registry) UpdateRuntimeModel(ctx context.Context, db *sql.DB, id string
 		cfg.Model = trimmed
 	}
 	if patch.BaseURL != nil {
-		if cfg.Provider != "ollama" {
-			return ModelInfo{}, fmt.Errorf("%w: base_url can only be changed for ollama models", ErrInvalidModelConfig)
+		if cfg.Provider != "ollama" && cfg.Provider != "openai_compatible" {
+			return ModelInfo{}, fmt.Errorf("%w: base_url can only be changed for ollama or openai_compatible models", ErrInvalidModelConfig)
 		}
 		if err := validateHTTPURL("base_url", *patch.BaseURL); err != nil {
 			return ModelInfo{}, err
@@ -418,12 +421,12 @@ func (r *Registry) AddDynamicModel(ctx context.Context, db *sql.DB, cfg config.M
 	}
 
 	switch cfg.Provider {
-	case "ollama":
+	case "ollama", "openai_compatible":
 		cfg.WorkerURL = ""
 		if err := validateHTTPURL("base_url", cfg.BaseURL); err != nil {
 			return ModelInfo{}, err
 		}
-		if cfg.Model == "" {
+		if cfg.Provider == "ollama" && cfg.Model == "" {
 			return ModelInfo{}, fmt.Errorf("%w: ollama model name is required", ErrInvalidModelConfig)
 		}
 	case "codex", "antigravity", "gemini", "claude":
@@ -435,7 +438,7 @@ func (r *Registry) AddDynamicModel(ctx context.Context, db *sql.DB, cfg config.M
 			cfg.WorkerToken = strings.TrimSpace(os.Getenv("GATEWAY_WORKER_TOKEN"))
 		}
 	default:
-		return ModelInfo{}, fmt.Errorf("%w: dynamic registration only supports ollama or remote CLI worker providers", ErrInvalidModelConfig)
+		return ModelInfo{}, fmt.Errorf("%w: dynamic registration only supports ollama, openai_compatible, or remote CLI worker providers", ErrInvalidModelConfig)
 	}
 
 	if cfg.TimeoutSeconds <= 0 {
