@@ -708,7 +708,7 @@ Gemini CLI:
     while (el.firstChild) el.removeChild(el.firstChild);
   }
 
-  function mk(tag, attrs = {}, text = null) {
+  function mk(tag, attrs = {}, ...children) {
     const el = document.createElement(tag);
     for (const [k, v] of Object.entries(attrs)) {
       if (k === "class") el.className = v;
@@ -718,7 +718,11 @@ Gemini CLI:
       else if (k === "disabled") el.disabled = !!v;
       else el.setAttribute(k, v);
     }
-    if (text !== null && text !== undefined) el.textContent = String(text);
+    for (const child of children) {
+      if (child === null || child === undefined) continue;
+      if (child instanceof Node) el.appendChild(child);
+      else el.appendChild(document.createTextNode(String(child)));
+    }
     return el;
   }
 
@@ -2039,8 +2043,8 @@ Gemini CLI:
     for (const b of res.backends || []) {
       const box = mk("div", { class: "card", style: "margin:0;" });
       box.appendChild(mk("h3", { style: "margin:0 0 8px 0;" }, `${b.key} — ${b.name || b.key}`));
-      const urlIn = mk("input", { type: "text", value: b.base_url || "", placeholder: "http://gpu-host:8000", style: "width:100%;margin-bottom:6px;" });
-      const modelIn = mk("input", { type: "text", value: b.model || "", placeholder: "Модель (напр. whisper-1 / tts-1)", style: "width:100%;margin-bottom:6px;" });
+      const urlIn = mk("input", { type: "text", value: b.base_url || "", placeholder: b.key === "web_search" ? "http://searxng:8080" : "http://gpu-host:8000", style: "width:100%;margin-bottom:6px;" });
+      const modelIn = mk("input", { type: "text", value: b.model || "", placeholder: b.key === "web_search" ? "Для SearXNG оставьте пустым" : "Модель (напр. whisper-1 / tts-1)", style: "width:100%;margin-bottom:6px;" });
       const keyIn = mk("input", { type: "password", value: "", placeholder: b.has_api_key ? "API ключ сохранён (оставьте пустым)" : "API ключ (опционально)", style: "width:100%;margin-bottom:6px;" });
       const enChk = mk("input", { type: "checkbox" });
       enChk.checked = !!b.enabled;
@@ -2051,13 +2055,13 @@ Gemini CLI:
           try {
             await api(`/tools/backends/${encodeURIComponent(b.key)}`, {
               method: "PUT",
-              body: JSON.stringify({
+              json: {
                 name: b.name || b.key,
                 base_url: urlIn.value.trim(),
                 model: modelIn.value.trim(),
                 api_key: keyIn.value.trim(),
                 enabled: enChk.checked
-              })
+              }
             });
             showToast(`Бэкенд ${b.key} сохранён`);
             loadTools();
@@ -2120,7 +2124,7 @@ Gemini CLI:
     try {
       await api(`/catalog/${encodeURIComponent(modelId)}/tools`, {
         method: "PUT",
-        body: JSON.stringify({
+        json: {
           tools: selected,
           capabilities: {
             image_in: $("cap-image-in").checked,
@@ -2129,7 +2133,7 @@ Gemini CLI:
             audio_out: $("cap-audio-out").checked,
             tools: $("cap-tools").checked
           }
-        })
+        }
       });
       showToast(`Инструменты модели ${modelId} сохранены`);
     } catch (err) { showToast(err.message, true); }
