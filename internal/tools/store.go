@@ -29,6 +29,7 @@ func NewBackendStore(db *sql.DB) *BackendStore {
 }
 
 var defaultBackends = []BackendConfig{
+	{Key: "web_search", Name: "Web Search (SearXNG / Tavily / Brave)"},
 	{Key: "whisper", Name: "Whisper / STT (OpenAI-compatible /v1/audio/transcriptions)", Model: "whisper-1"},
 	{Key: "tts", Name: "Text-to-Speech (OpenAI-compatible /v1/audio/speech)", Model: "tts-1"},
 	{Key: "image_gen", Name: "Image Generation (OpenAI-compatible /v1/images/generations)", Model: "gpt-image-1"},
@@ -245,6 +246,17 @@ func (s *BackendStore) SetModelCapabilities(ctx context.Context, publishedModelI
 
 func applyEnvBackendDefaults(b BackendConfig) BackendConfig {
 	switch b.Key {
+	case "web_search":
+		if u := strings.TrimRight(strings.TrimSpace(os.Getenv("GATEWAY_WEB_SEARCH_URL")), "/"); u != "" {
+			b.BaseURL = u
+			b.Enabled = true
+		} else if u := strings.TrimRight(strings.TrimSpace(os.Getenv("GATEWAY_SEARXNG_URL")), "/"); u != "" {
+			b.BaseURL = u
+			b.Enabled = true
+		}
+		if k := strings.TrimSpace(os.Getenv("GATEWAY_WEB_SEARCH_API_KEY")); k != "" {
+			b.APIKey = k
+		}
 	case "whisper":
 		if u := strings.TrimRight(strings.TrimSpace(os.Getenv("GATEWAY_WHISPER_URL")), "/"); u != "" {
 			b.BaseURL = u

@@ -48,6 +48,20 @@ type ToolCall struct {
 	Arguments string `json:"arguments"` // JSON object string
 }
 
+// ToolCallResult captures the output of one server-side tool execution within a multi-turn tool loop.
+type ToolCallResult struct {
+	CallID string `json:"call_id"`
+	Name   string `json:"name"`
+	Output string `json:"output"`
+}
+
+// ToolTurn stores one completed assistant tool-calling round and its tool outputs.
+type ToolTurn struct {
+	AssistantText string           `json:"assistant_text,omitempty"`
+	ToolCalls     []ToolCall       `json:"tool_calls"`
+	Results       []ToolCallResult `json:"results"`
+}
+
 // GeneratedFileRef references a file artifact created by a server tool during a run.
 type GeneratedFileRef struct {
 	FileID      string `json:"file_id"`
@@ -102,6 +116,7 @@ type ExecuteRequest struct {
 	Prompt        string
 	Tools         []ToolDefinition
 	ToolChoice    any
+	ToolHistory   []ToolTurn
 	MCP           *MCPConfig
 	Session       SessionContext
 	Settings      ExecutionSettings

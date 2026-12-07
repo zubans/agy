@@ -463,8 +463,9 @@ func (rn *Runner) executeAttempt(
 		},
 	}
 
+	isNativeToolHTTP := cand.Info.Config.Provider == "ollama" || cand.Info.Config.Provider == "openai_compatible"
 	var mcpSess *mcpserver.Session
-	if cand.Info.Config.Provider != "ollama" && rn.mcp != nil && (len(serverToolNames) > 0 || len(in.Tools) > 0) {
+	if !isNativeToolHTTP && rn.mcp != nil && (len(serverToolNames) > 0 || len(in.Tools) > 0) {
 		mcpSess = rn.mcp.RegisterSession(run.ID, runToolCtx, serverToolNames, in.Tools, func(_ executor.ToolCall) {
 			cancel()
 		})
@@ -497,8 +498,8 @@ func (rn *Runner) executeAttempt(
 	}
 
 	var res executor.ExecuteResult
-	if cand.Info.Config.Provider == "ollama" && rn.tools != nil && len(serverToolNames) > 0 {
-		res, execErr = rn.executeOllamaToolLoop(execCtx, cand, execReq, serverToolNames, runToolCtx, emitHandler)
+	if isNativeToolHTTP && rn.tools != nil && len(serverToolNames) > 0 {
+		res, execErr = rn.executeNativeToolLoop(execCtx, cand, execReq, serverToolNames, runToolCtx, emitHandler)
 	} else {
 		res, execErr = cand.Info.Executor.Execute(execCtx, execReq, emitHandler)
 	}
@@ -510,11 +511,6 @@ func (rn *Runner) executeAttempt(
 			res.Status = "completed"
 			res.Error = nil
 			execErr = nil
-		}
-		for _, gf := range mcpSess.GeneratedFiles() {
-			genMu.Lock()
-			generatedFiles = append(generatedFiles, gf)
-			genMu.Unlock()
 		}
 	}
 	genMu.Lock()
@@ -669,9 +665,9 @@ func (rn *Runner) stageWorkspace(run session.RunRecord, files []storage.FileReco
 	return staged, totalBytes, summary, nil
 }
 
-// executeOllamaToolLoop runs a server-side agentic loop for Ollama when server tools are bound to the model.
-// Client-defined tools are returned immediately to the caller as finish_reason="tool_calls".
-func (rn *Runner) executeOllamaToolLoop(
+// executeNativeToolLoop runs a server-side agentic loop for HTTP providers (ollama, openai_compatible)
+// when server tools are bound to the model. Client-defined tools are returned immediately as finish_reason="tool_calls".
+func (rn *Runner) executeNativeToolLoop(
 	ctx context.Context,
 	cand pools.ResolvedTarget,
 	baseReq executor.ExecuteRequest,
@@ -728,23 +724,41 @@ func (rn *Runner) executeOllamaToolLoop(
 			return res, nil
 		}
 
-		// Execute server tools locally and append results to the prompt for the next turn.
+		// Execute server tools locally and feed results into the next turn.
+		toolResults := make([]executor.ToolCallResult, 0, len(serverCalls))
 		var sb strings.Builder
-		if req.Prompt != "" {
-			sb.WriteString(req.Prompt)
-			sb.WriteString("\n\n")
+		if cand.Info.Config.Provider == "ollama" {
+			if req.Prompt != "" {
+				sb.WriteString(req.Prompt)
+				sb.WriteString("\n\n")
+			}
+			sb.WriteString("<tool_results>\n")
 		}
-		sb.WriteString("<tool_results>\n")
 		for _, tc := range serverCalls {
 			out, tErr := rn.tools.Execute(ctx, runCtx, tc.Name, json.RawMessage(tc.Arguments))
 			text := out.Text
 			if text == "" && tErr != nil {
 				text = "Error: " + tErr.Error()
 			}
-			sb.WriteString(fmt.Sprintf("<tool_result name=%q call_id=%q>\n%s\n</tool_result>\n", tc.Name, tc.ID, text))
+			toolResults = append(toolResults, executor.ToolCallResult{
+				CallID: tc.ID,
+				Name:   tc.Name,
+				Output: text,
+			})
+			if cand.Info.Config.Provider == "ollama" {
+				sb.WriteString(fmt.Sprintf("<tool_result name=%q call_id=%q>\n%s\n</tool_result>\n", tc.Name, tc.ID, text))
+			}
 		}
-		sb.WriteString("</tool_results>\nContinue and produce the final answer for the user.")
-		req.Prompt = sb.String()
+		if cand.Info.Config.Provider == "ollama" {
+			sb.WriteString("</tool_results>\nContinue and produce the final answer for the user.")
+			req.Prompt = sb.String()
+		} else {
+			req.ToolHistory = append(req.ToolHistory, executor.ToolTurn{
+				AssistantText: res.Answer,
+				ToolCalls:     serverCalls,
+				Results:       toolResults,
+			})
+		}
 	}
 
 	return executor.ExecuteResult{

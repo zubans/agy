@@ -463,13 +463,13 @@ func (c *Config) Validate() error {
 					errs = append(errs, fmt.Errorf("models[%d] (%s): invalid worker_url %q", i, m.ID, m.WorkerURL))
 				}
 			}
-		case "ollama":
+		case "ollama", "openai_compatible":
 			if strings.TrimSpace(m.BaseURL) == "" {
-				errs = append(errs, fmt.Errorf("models[%d] (%s): base_url is required for ollama", i, m.ID))
+				errs = append(errs, fmt.Errorf("models[%d] (%s): base_url is required for %s", i, m.ID, m.Provider))
 			} else if u, err := url.Parse(m.BaseURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 				errs = append(errs, fmt.Errorf("models[%d] (%s): invalid base_url %q", i, m.ID, m.BaseURL))
 			}
-			if strings.TrimSpace(m.Model) == "" {
+			if m.Provider == "ollama" && strings.TrimSpace(m.Model) == "" {
 				errs = append(errs, fmt.Errorf("models[%d] (%s): model is required for ollama", i, m.ID))
 			}
 			if strings.TrimSpace(m.WorkerURL) != "" {

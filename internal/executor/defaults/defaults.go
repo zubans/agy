@@ -11,13 +11,14 @@ import (
 	"cli-ai-gateway/internal/executor/codex"
 	"cli-ai-gateway/internal/executor/gemini"
 	"cli-ai-gateway/internal/executor/ollama"
+	"cli-ai-gateway/internal/executor/openaicompat"
 	"cli-ai-gateway/internal/process"
 	"cli-ai-gateway/internal/worker"
 )
 
-// RegisterAll registers all built-in CLI, Ollama, and remote-worker adapters on registry.
+// RegisterAll registers all built-in CLI, Ollama, OpenAI-compatible, and remote-worker adapters on registry.
 func RegisterAll(registry *executor.Registry, procMgr *process.Manager) {
-	for _, provider := range []string{"codex", "antigravity", "gemini", "claude", "ollama"} {
+	for _, provider := range []string{"codex", "antigravity", "gemini", "claude", "ollama", "openai_compatible"} {
 		p := provider
 		registry.RegisterFactory(p, func(m config.ModelConfig) (executor.Executor, error) {
 			local, err := NewLocalExecutor(m, procMgr)
@@ -32,7 +33,7 @@ func RegisterAll(registry *executor.Registry, procMgr *process.Manager) {
 	}
 }
 
-// NewLocalExecutor builds the direct in-process Executor (CLI adapter or Ollama HTTP adapter) for m.Provider.
+// NewLocalExecutor builds the direct in-process Executor for m.Provider.
 func NewLocalExecutor(m config.ModelConfig, procMgr *process.Manager) (executor.Executor, error) {
 	switch m.Provider {
 	case "codex":
@@ -45,6 +46,8 @@ func NewLocalExecutor(m config.ModelConfig, procMgr *process.Manager) (executor.
 		return claude.New(m, procMgr), nil
 	case "ollama":
 		return ollama.New(m), nil
+	case "openai_compatible":
+		return openaicompat.New(m), nil
 	default:
 		return nil, fmt.Errorf("unsupported provider %q", m.Provider)
 	}
