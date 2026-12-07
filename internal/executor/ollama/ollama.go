@@ -230,6 +230,7 @@ func (e *Executor) Execute(ctx context.Context, req executor.ExecuteRequest, emi
 
 	var (
 		answer    strings.Builder
+		reasoning strings.Builder
 		usage     executor.Usage
 		toolCalls []executor.ToolCall
 	)
@@ -271,6 +272,7 @@ func (e *Executor) Execute(ctx context.Context, req executor.ExecuteRequest, emi
 						}
 						return executor.ExecuteResult{Status: "failed", Error: execErr}, execErr
 					}
+					reasoning.WriteString(chunk.Message.Thinking)
 					if chunk.Message.Content != "" {
 						answer.WriteString(chunk.Message.Content)
 						if emit != nil {
@@ -344,6 +346,7 @@ func (e *Executor) Execute(ctx context.Context, req executor.ExecuteRequest, emi
 	}
 	return executor.ExecuteResult{
 		Answer:       answer.String(),
+		Reasoning:    reasoning.String(),
 		Status:       "completed",
 		FinishReason: finishReason,
 		ToolCalls:    toolCalls,
@@ -405,7 +408,40 @@ func (e *Executor) buildMessages(req executor.ExecuteRequest) ([]map[string]any,
 		userMsg["images"] = imagesB64
 	}
 	msgs = append(msgs, userMsg)
-	return msgs, nil
+	return append(msgs, toolHistoryMessages(req.ToolHistory)...), nil
+}
+
+// toolHistoryMessages renders completed tool-calling rounds as native /api/chat messages. The model's
+// thinking goes back with its tool calls: DeepSeek and Kimi rely on it to continue the same chain of thought.
+func toolHistoryMessages(history []executor.ToolTurn) []map[string]any {
+	var msgs []map[string]any
+	for _, turn := range history {
+		calls := make([]map[string]any, 0, len(turn.ToolCalls))
+		for _, tc := range turn.ToolCalls {
+			args := map[string]any{}
+			_ = json.Unmarshal([]byte(tc.Arguments), &args)
+			calls = append(calls, map[string]any{
+				"function": map[string]any{"name": tc.Name, "arguments": args},
+			})
+		}
+		assistantMsg := map[string]any{
+			"role":       "assistant",
+			"content":    turn.AssistantText,
+			"tool_calls": calls,
+		}
+		if turn.Reasoning != "" {
+			assistantMsg["thinking"] = turn.Reasoning
+		}
+		msgs = append(msgs, assistantMsg)
+		for _, tr := range turn.Results {
+			msgs = append(msgs, map[string]any{
+				"role":      "tool",
+				"tool_name": tr.Name,
+				"content":   tr.Output,
+			})
+		}
+	}
+	return msgs
 }
 
 func classifyOllamaErr(err error) *executor.ExecError {
@@ -445,6 +481,7 @@ type ollamaChatChunk struct {
 	Message struct {
 		Role      string           `json:"role"`
 		Content   string           `json:"content"`
+		Thinking  string           `json:"thinking,omitempty"`
 		ToolCalls []ollamaToolCall `json:"tool_calls,omitempty"`
 	} `json:"message"`
 	Done            bool   `json:"done"`
