@@ -58,6 +58,7 @@ type ToolCallResult struct {
 // ToolTurn stores one completed assistant tool-calling round and its tool outputs.
 type ToolTurn struct {
 	AssistantText string           `json:"assistant_text,omitempty"`
+	Reasoning     string           `json:"reasoning,omitempty"`
 	ToolCalls     []ToolCall       `json:"tool_calls"`
 	Results       []ToolCallResult `json:"results"`
 }
@@ -189,6 +190,7 @@ func (e *ExecError) Unwrap() error {
 // ExecuteResult captures the final outcome of an executor run.
 type ExecuteResult struct {
 	Answer            string
+	Reasoning         string
 	ProviderSessionID string
 	Status            string
 	FinishReason      string

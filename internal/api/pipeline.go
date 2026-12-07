@@ -688,6 +688,14 @@ func (rn *Runner) executeNativeToolLoop(
 	req := baseReq
 	req.Tools = combinedTools
 
+	// Ollama gets tool results inside the prompt, except for models that must see their own reasoning
+	// next to their tool calls (DeepSeek, Kimi): those need the native multi-turn history.
+	providerModel := cand.ProviderModel
+	if providerModel == "" {
+		providerModel = cand.Info.Config.Model
+	}
+	promptToolResults := cand.Info.Config.Provider == "ollama" && !executor.ProfileFor(providerModel).InterleavedReasoning
+
 	const maxSteps = 8
 	var totalUsage executor.Usage
 	for step := 0; step < maxSteps; step++ {
@@ -727,7 +735,7 @@ func (rn *Runner) executeNativeToolLoop(
 		// Execute server tools locally and feed results into the next turn.
 		toolResults := make([]executor.ToolCallResult, 0, len(serverCalls))
 		var sb strings.Builder
-		if cand.Info.Config.Provider == "ollama" {
+		if promptToolResults {
 			if req.Prompt != "" {
 				sb.WriteString(req.Prompt)
 				sb.WriteString("\n\n")
@@ -745,16 +753,17 @@ func (rn *Runner) executeNativeToolLoop(
 				Name:   tc.Name,
 				Output: text,
 			})
-			if cand.Info.Config.Provider == "ollama" {
+			if promptToolResults {
 				sb.WriteString(fmt.Sprintf("<tool_result name=%q call_id=%q>\n%s\n</tool_result>\n", tc.Name, tc.ID, text))
 			}
 		}
-		if cand.Info.Config.Provider == "ollama" {
+		if promptToolResults {
 			sb.WriteString("</tool_results>\nContinue and produce the final answer for the user.")
 			req.Prompt = sb.String()
 		} else {
 			req.ToolHistory = append(req.ToolHistory, executor.ToolTurn{
 				AssistantText: res.Answer,
+				Reasoning:     res.Reasoning,
 				ToolCalls:     serverCalls,
 				Results:       toolResults,
 			})

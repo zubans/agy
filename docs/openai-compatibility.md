@@ -74,6 +74,11 @@ Streaming (`stream: true`) emits `chat.completion.chunk` SSE events (including `
 - `POST /v1/images/generations` — image generation via configured OpenAI-compatible image backend (returns `b64_json`, `file_id`, and `url`).
 - **Server-side tools for models**: `audio_info`, `audio_convert_trim`, `audio_transcribe`, `audio_tts`, `image_info`, `image_transform`, `image_analyze`, `image_ocr`, `image_generate`, `image_render_diagram`, `workspace_list_files`, `workspace_read_text`, `workspace_save_output` — exposed to CLI workers (`claude`, `codex`, `gemini`, `agy`) via per-run scoped MCP (`/internal/mcp/{run_id}`) and to `ollama` via native tool calling loop. Configured in Web Admin (`/admin/` → **Tools**).
 
+### Model profiles: DeepSeek and Kimi
+The server tool loop (`ollama`, `openai_compatible`) recognizes the model family by its normalized name, so the same model gets the same handling under any provider naming: `DeepSeek V4 Flash` (OpenAI-compatible), `deepseek-v4.1-flash:cloud` (Ollama) and `moonshotai/Kimi-K2.7-Code` all match (`executor.ProfileFor`: lowercase, no vendor path, no `:tag`, no separators).
+- **DeepSeek, Kimi (`moonshot`)** — interleaved reasoning. The model's reasoning (`reasoning_content` / `reasoning` from OpenAI-compatible servers, `thinking` from Ollama) goes back with its assistant tool-call message on every next round. DeepSeek rejects a tool round without it (HTTP 400), Kimi loses its chain of thought. On Ollama these models get native multi-turn tool history (`assistant` + `tool` messages) instead of tool results inlined into the prompt.
+- Other models are unchanged: no `reasoning_content` is sent to them, and Ollama keeps inlining tool results into the prompt.
+
 ## Official SDK Compatibility
 
 Verified in `tests/compat_test.go` against the official OpenAI Go SDK (`github.com/openai/openai-go/v3`) with custom `WithBaseURL` and `WithAPIKey`:

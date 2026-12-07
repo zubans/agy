@@ -162,17 +162,6 @@ func (e *Executor) ListModels(ctx context.Context) ([]executor.ModelDescriptor, 
 }
 
 func (e *Executor) Execute(ctx context.Context, req executor.ExecuteRequest, emit executor.EventHandler) (executor.ExecuteResult, error) {
-	messages, err := e.buildMessages(req)
-	if err != nil {
-		execErr := &executor.ExecError{
-			Kind:    executor.ErrExecution,
-			Code:    "file_read_error",
-			Message: err.Error(),
-			Cause:   err,
-		}
-		return executor.ExecuteResult{Status: "failed", ExitCode: -1, Error: execErr}, execErr
-	}
-
 	modelName := strings.TrimSpace(req.ProviderModel)
 	if modelName == "" {
 		modelName = strings.TrimSpace(e.cfg.Model)
@@ -181,6 +170,17 @@ func (e *Executor) Execute(ctx context.Context, req executor.ExecuteRequest, emi
 		if models, _, mErr := e.ListModels(ctx); mErr == nil && len(models) > 0 {
 			modelName = models[0].ID
 		}
+	}
+
+	messages, err := e.buildMessages(req, executor.ProfileFor(modelName))
+	if err != nil {
+		execErr := &executor.ExecError{
+			Kind:    executor.ErrExecution,
+			Code:    "file_read_error",
+			Message: err.Error(),
+			Cause:   err,
+		}
+		return executor.ExecuteResult{Status: "failed", ExitCode: -1, Error: execErr}, execErr
 	}
 
 	payload := map[string]any{
@@ -288,8 +288,10 @@ func (e *Executor) parseNonStreamingResponse(body io.Reader, emit executor.Event
 		Choices []struct {
 			FinishReason string `json:"finish_reason"`
 			Message      struct {
-				Content   string `json:"content"`
-				ToolCalls []struct {
+				Content          string `json:"content"`
+				ReasoningContent string `json:"reasoning_content"`
+				Reasoning        string `json:"reasoning"`
+				ToolCalls        []struct {
 					ID       string `json:"id"`
 					Function struct {
 						Name      string `json:"name"`
@@ -308,11 +310,12 @@ func (e *Executor) parseNonStreamingResponse(body io.Reader, emit executor.Event
 		return executor.ExecuteResult{Status: "failed", ExitCode: -1}, fmt.Errorf("decode chat completion: %w", err)
 	}
 
-	var answer string
+	var answer, reasoning string
 	var toolCalls []executor.ToolCall
 	if len(parsed.Choices) > 0 {
 		ch := parsed.Choices[0]
 		answer = ch.Message.Content
+		reasoning = firstNonEmpty(ch.Message.ReasoningContent, ch.Message.Reasoning)
 		if answer != "" && emit != nil {
 			_ = emit(executor.Event{Type: executor.EventTextDelta, Text: answer, Timestamp: time.Now()})
 		}
@@ -343,6 +346,7 @@ func (e *Executor) parseNonStreamingResponse(body io.Reader, emit executor.Event
 	}
 	return executor.ExecuteResult{
 		Answer:       answer,
+		Reasoning:    reasoning,
 		Status:       "completed",
 		FinishReason: finishReason,
 		ToolCalls:    toolCalls,
@@ -361,6 +365,7 @@ func (e *Executor) parseSSEStream(_ context.Context, body io.Reader, maxOut int6
 	}
 	var (
 		answer    strings.Builder
+		reasoning strings.Builder
 		usage     executor.Usage
 		tcByIdx   = make(map[int]*tcAcc)
 		totalRead int64
@@ -398,6 +403,7 @@ func (e *Executor) parseSSEStream(_ context.Context, body io.Reader, maxOut int6
 						}
 						if len(chunk.Choices) > 0 {
 							delta := chunk.Choices[0].Delta
+							reasoning.WriteString(firstNonEmpty(delta.ReasoningContent, delta.Reasoning))
 							if delta.Content != "" {
 								answer.WriteString(delta.Content)
 								if emit != nil {
@@ -487,6 +493,7 @@ func (e *Executor) parseSSEStream(_ context.Context, body io.Reader, maxOut int6
 	}
 	return executor.ExecuteResult{
 		Answer:       answer.String(),
+		Reasoning:    reasoning.String(),
 		Status:       "completed",
 		FinishReason: finishReason,
 		ToolCalls:    toolCalls,
@@ -494,7 +501,7 @@ func (e *Executor) parseSSEStream(_ context.Context, body io.Reader, maxOut int6
 	}, nil
 }
 
-func (e *Executor) buildMessages(req executor.ExecuteRequest) ([]map[string]any, error) {
+func (e *Executor) buildMessages(req executor.ExecuteRequest, profile executor.ModelProfile) ([]map[string]any, error) {
 	var msgs []map[string]any
 	if req.Instructions != "" {
 		msgs = append(msgs, map[string]any{
@@ -584,6 +591,9 @@ func (e *Executor) buildMessages(req executor.ExecuteRequest) ([]map[string]any,
 		} else {
 			assistantMsg["content"] = ""
 		}
+		if profile.InterleavedReasoning {
+			assistantMsg["reasoning_content"] = turn.Reasoning
+		}
 		msgs = append(msgs, assistantMsg)
 
 		for _, tr := range turn.Results {
@@ -620,6 +630,17 @@ func statusFromKind(k executor.ErrorKind) string {
 	}
 }
 
+// firstNonEmpty picks the reasoning field: DeepSeek and Kimi send reasoning_content, vLLM and Ollama's
+// OpenAI endpoint send reasoning.
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 func randomCallID() string {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
@@ -630,8 +651,10 @@ type oaiStreamChunk struct {
 	Choices []struct {
 		FinishReason string `json:"finish_reason"`
 		Delta        struct {
-			Content   string `json:"content"`
-			ToolCalls []struct {
+			Content          string `json:"content"`
+			ReasoningContent string `json:"reasoning_content"`
+			Reasoning        string `json:"reasoning"`
+			ToolCalls        []struct {
 				Index    int    `json:"index"`
 				ID       string `json:"id"`
 				Function struct {

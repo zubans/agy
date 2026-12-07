@@ -434,3 +434,49 @@ func TestOllamaAdapterCheckAndStream(t *testing.T) {
 		t.Fatalf("expected staged context.md and prompt.md in user message, got %q", userMsg)
 	}
 }
+
+func TestOllamaAdapterSendsThinkingBackWithToolHistory(t *testing.T) {
+	var assistant map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []map[string]any `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		for _, m := range body.Messages {
+			if m["role"] == "assistant" {
+				assistant = m
+				_, _ = fmt.Fprintln(w, `{"message":{"role":"assistant","content":"done"},"done":true}`)
+				return
+			}
+		}
+		_, _ = fmt.Fprintln(w, `{"message":{"role":"assistant","content":"","thinking":"Need to search."},"done":false}`)
+		_, _ = fmt.Fprintln(w, `{"message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"web_search","arguments":{"query":"go"}}}]},"done":true}`)
+	}))
+	defer srv.Close()
+
+	exe := ollama.New(config.ModelConfig{ID: "o", Provider: "ollama", BaseURL: srv.URL, Model: "deepseek-v4.1-flash:cloud"})
+	req := executor.ExecuteRequest{Prompt: "q", Tools: []executor.ToolDefinition{{Name: "web_search"}}}
+	res1, err := exe.Execute(context.Background(), req, nil)
+	if err != nil {
+		t.Fatalf("round 1: %v", err)
+	}
+	if res1.Reasoning != "Need to search." || len(res1.ToolCalls) != 1 {
+		t.Fatalf("round 1 result: %+v", res1)
+	}
+	req.ToolHistory = []executor.ToolTurn{{
+		Reasoning: res1.Reasoning,
+		ToolCalls: res1.ToolCalls,
+		Results:   []executor.ToolCallResult{{CallID: res1.ToolCalls[0].ID, Name: "web_search", Output: "found"}},
+	}}
+	if _, err := exe.Execute(context.Background(), req, nil); err != nil {
+		t.Fatalf("round 2: %v", err)
+	}
+	if assistant["thinking"] != "Need to search." {
+		t.Fatalf("assistant message without thinking: %v", assistant)
+	}
+	calls, _ := assistant["tool_calls"].([]any)
+	if len(calls) != 1 {
+		t.Fatalf("assistant message without tool_calls: %v", assistant)
+	}
+}
