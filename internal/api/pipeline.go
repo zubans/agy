@@ -87,14 +87,17 @@ type PipelineInput struct {
 	// InlinePromptMD is written to ./input/prompt.md when no uploaded file is named prompt.md.
 	InlinePromptMD string
 	// PromptNote carries short inline text when prompt.md is already supplied via input_file.
-	PromptNote    string
-	HistoryEntry  string
-	Tools         []executor.ToolDefinition
-	ToolChoice    any
-	ServerTools   []string
-	Stream        bool
-	OnStreamReady func(run session.RunRecord, prevRespID *string) error
-	OnDelta       func(delta string) error
+	PromptNote       string
+	HistoryEntry     string
+	Messages         []executor.ChatMessage
+	Generation       executor.GenerationParams
+	Tools            []executor.ToolDefinition
+	ToolChoice       any
+	ServerTools      []string
+	Stream           bool
+	OnStreamReady    func(run session.RunRecord, prevRespID *string) error
+	OnDelta          func(delta string) error
+	OnReasoningDelta func(delta string) error
 }
 
 type PipelineOutput struct {
@@ -418,6 +421,17 @@ func (rn *Runner) executeAttempt(
 		cancel()
 	}()
 
+	isNativeToolHTTP := cand.Info.Config.Provider == "ollama" || cand.Info.Config.Provider == "openai_compatible"
+	instructions := in.Instructions
+	if !isNativeToolHTTP && in.Generation.JSONMode {
+		const jsonRule = "Respond with a valid JSON object only, without surrounding prose or markdown fences."
+		if instructions != "" {
+			instructions += "\n\n" + jsonRule
+		} else {
+			instructions = jsonRule
+		}
+	}
+
 	hasDeltas := false
 	start := time.Now()
 	execReq := executor.ExecuteRequest{
@@ -426,8 +440,10 @@ func (rn *Runner) executeAttempt(
 		ProviderModel: cand.ProviderModel,
 		WorkDir:       run.Dir,
 		Files:         stagedFiles,
-		Instructions:  in.Instructions,
+		Instructions:  instructions,
 		Prompt:        in.PromptNote,
+		Messages:      in.Messages,
+		Generation:    in.Generation,
 		Tools:         in.Tools,
 		ToolChoice:    in.ToolChoice,
 		Session:       sessCtx,
@@ -463,11 +479,30 @@ func (rn *Runner) executeAttempt(
 		},
 	}
 
-	isNativeToolHTTP := cand.Info.Config.Provider == "ollama" || cand.Info.Config.Provider == "openai_compatible"
-	var mcpSess *mcpserver.Session
+	var (
+		mcpSess       *mcpserver.Session
+		cancelTimerMu sync.Mutex
+		cancelTimer   *time.Timer
+	)
+	defer func() {
+		cancelTimerMu.Lock()
+		if cancelTimer != nil {
+			cancelTimer.Stop()
+		}
+		cancelTimerMu.Unlock()
+	}()
 	if !isNativeToolHTTP && rn.mcp != nil && (len(serverToolNames) > 0 || len(in.Tools) > 0) {
+		grace := 150 * time.Millisecond
+		if in.Generation.ParallelToolCalls != nil && !*in.Generation.ParallelToolCalls {
+			grace = 25 * time.Millisecond
+		}
 		mcpSess = rn.mcp.RegisterSession(run.ID, runToolCtx, serverToolNames, in.Tools, func(_ executor.ToolCall) {
-			cancel()
+			cancelTimerMu.Lock()
+			defer cancelTimerMu.Unlock()
+			if cancelTimer != nil {
+				cancelTimer.Stop()
+			}
+			cancelTimer = time.AfterFunc(grace, cancel)
 		})
 		defer rn.mcp.UnregisterSession(run.ID)
 		execReq.MCP = &executor.MCPConfig{
@@ -476,20 +511,33 @@ func (rn *Runner) executeAttempt(
 		}
 	}
 
+	commitStream := func() error {
+		if in.Stream && !streamCommitted {
+			if in.OnStreamReady != nil {
+				w.Header().Set("X-Gateway-Target-Provider", cand.ProviderID)
+				if cand.ProviderModel != "" {
+					w.Header().Set("X-Gateway-Target-Model", cand.ProviderModel)
+				}
+				if cbErr := in.OnStreamReady(run, prevPtr); cbErr != nil {
+					return cbErr
+				}
+			}
+			streamCommitted = true
+		}
+		return nil
+	}
+
 	emitHandler := func(ev executor.Event) error {
 		rn.sessions.AppendEvent(run, ev)
+		if ev.Type == executor.EventReasoningDelta && ev.Text != "" && in.OnReasoningDelta != nil {
+			if err := commitStream(); err != nil {
+				return err
+			}
+			return in.OnReasoningDelta(ev.Text)
+		}
 		if ev.Type == executor.EventTextDelta && ev.Text != "" && in.OnDelta != nil {
-			if in.Stream && !streamCommitted {
-				if in.OnStreamReady != nil {
-					w.Header().Set("X-Gateway-Target-Provider", cand.ProviderID)
-					if cand.ProviderModel != "" {
-						w.Header().Set("X-Gateway-Target-Model", cand.ProviderModel)
-					}
-					if cbErr := in.OnStreamReady(run, prevPtr); cbErr != nil {
-						return cbErr
-					}
-				}
-				streamCommitted = true
+			if err := commitStream(); err != nil {
+				return err
 			}
 			hasDeltas = true
 			return in.OnDelta(ev.Text)

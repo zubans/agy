@@ -63,6 +63,18 @@ func BuildFileInstruction(req ExecuteRequest) string {
 		b.WriteString("\n")
 	}
 
+	if req.MCP != nil && strings.TrimSpace(req.MCP.URL) != "" && len(req.Tools) > 0 {
+		names := make([]string, 0, len(req.Tools))
+		for _, t := range req.Tools {
+			if t.Name != "" {
+				names = append(names, t.Name)
+			}
+		}
+		b.WriteString("Caller function tools are exposed via the connected \"gateway\" MCP server (")
+		b.WriteString(strings.Join(names, ", "))
+		b.WriteString("). Use local file reading ONLY for staged ./input/* files; for any caller/project tool call, invoke the matching tool on the \"gateway\" MCP server.\n")
+	}
+
 	b.WriteString("Return the final answer.")
 	return b.String()
 }

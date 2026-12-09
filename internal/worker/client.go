@@ -214,6 +214,8 @@ func buildExecuteMeta(req executor.ExecuteRequest, cfg config.ModelConfig) Execu
 		ProviderModel: providerModel,
 		Instructions:  req.Instructions,
 		Prompt:        req.Prompt,
+		Messages:      req.Messages,
+		Generation:    req.Generation,
 		Tools:         req.Tools,
 		ToolChoice:    req.ToolChoice,
 		MCP:           req.MCP,
@@ -350,6 +352,7 @@ func decodeDoneFrame(frame StreamFrame) (executor.ExecuteResult, error) {
 
 	res := executor.ExecuteResult{
 		Answer:            frame.Result.Answer,
+		Reasoning:         frame.Result.Reasoning,
 		ProviderSessionID: frame.Result.ProviderSessionID,
 		Status:            frame.Result.Status,
 		FinishReason:      frame.Result.FinishReason,

@@ -109,12 +109,20 @@ func TestSecurity_TraversalInjectionValidationAndSizeLimits(t *testing.T) {
 
 	// 5. Unsupported OpenAI parameter rejected strictly -> 400.
 	c, b := doJSONReq(t, http.MethodPost, h.URL+"/v1/responses", "alice-secret", map[string]any{
-		"model":       "codex-cli",
-		"input":       "hi",
-		"temperature": 0.5,
+		"model":      "codex-cli",
+		"input":      "hi",
+		"logit_bias": map[string]int{"50256": -100},
 	})
 	if c != http.StatusBadRequest || !strings.Contains(string(b), "unsupported_parameter") {
-		t.Fatalf("expected 400 unsupported_parameter, got %d (%s)", c, b)
+		t.Fatalf("expected 400 unsupported_parameter on /v1/responses, got %d (%s)", c, b)
+	}
+	c, b = doJSONReq(t, http.MethodPost, h.URL+"/v1/chat/completions", "alice-secret", map[string]any{
+		"model":     "codex-cli",
+		"messages":  []map[string]string{{"role": "user", "content": "hi"}},
+		"functions": []any{},
+	})
+	if c != http.StatusBadRequest || !strings.Contains(string(b), "unsupported_parameter") {
+		t.Fatalf("expected 400 unsupported_parameter on /v1/chat/completions, got %d (%s)", c, b)
 	}
 
 	// 6. Shell injection & CLI flag injection stay inert in prompt text, never executed or promoted to args.

@@ -210,6 +210,27 @@ func (e *Executor) Execute(ctx context.Context, req executor.ExecuteRequest, emi
 		if req.ToolChoice != nil {
 			payload["tool_choice"] = req.ToolChoice
 		}
+		if req.Generation.ParallelToolCalls != nil {
+			payload["parallel_tool_calls"] = *req.Generation.ParallelToolCalls
+		}
+	}
+	if req.Generation.MaxTokens > 0 {
+		payload["max_tokens"] = req.Generation.MaxTokens
+	}
+	if req.Generation.Temperature != nil {
+		payload["temperature"] = *req.Generation.Temperature
+	}
+	if req.Generation.TopP != nil {
+		payload["top_p"] = *req.Generation.TopP
+	}
+	if len(req.Generation.Stop) > 0 {
+		payload["stop"] = req.Generation.Stop
+	}
+	if len(req.Generation.ResponseFormat) > 0 {
+		payload["response_format"] = req.Generation.ResponseFormat
+	}
+	if req.Generation.ReasoningEffort != "" {
+		payload["reasoning_effort"] = req.Generation.ReasoningEffort
 	}
 
 	bodyBytes, err := json.Marshal(payload)
@@ -316,6 +337,9 @@ func (e *Executor) parseNonStreamingResponse(body io.Reader, emit executor.Event
 		ch := parsed.Choices[0]
 		answer = ch.Message.Content
 		reasoning = firstNonEmpty(ch.Message.ReasoningContent, ch.Message.Reasoning)
+		if reasoning != "" && emit != nil {
+			_ = emit(executor.Event{Type: executor.EventReasoningDelta, Text: reasoning, Timestamp: time.Now()})
+		}
 		if answer != "" && emit != nil {
 			_ = emit(executor.Event{Type: executor.EventTextDelta, Text: answer, Timestamp: time.Now()})
 		}
@@ -403,7 +427,19 @@ func (e *Executor) parseSSEStream(_ context.Context, body io.Reader, maxOut int6
 						}
 						if len(chunk.Choices) > 0 {
 							delta := chunk.Choices[0].Delta
-							reasoning.WriteString(firstNonEmpty(delta.ReasoningContent, delta.Reasoning))
+							if rChunk := firstNonEmpty(delta.ReasoningContent, delta.Reasoning); rChunk != "" {
+								reasoning.WriteString(rChunk)
+								if emit != nil {
+									if cbErr := emit(executor.Event{
+										Type:      executor.EventReasoningDelta,
+										Text:      rChunk,
+										RawType:   "openai_chunk",
+										Timestamp: time.Now(),
+									}); cbErr != nil {
+										return executor.ExecuteResult{Status: "failed"}, cbErr
+									}
+								}
+							}
 							if delta.Content != "" {
 								answer.WriteString(delta.Content)
 								if emit != nil {
@@ -501,7 +537,29 @@ func (e *Executor) parseSSEStream(_ context.Context, body io.Reader, maxOut int6
 	}, nil
 }
 
+func canUseNativeChatMessages(req executor.ExecuteRequest) bool {
+	if len(req.Messages) == 0 {
+		return false
+	}
+	for _, f := range req.Files {
+		if f.RelativePath == req.Session.HistoryFile {
+			continue
+		}
+		if f.RelativePath == "./input/prompt.md" && f.ID == "" {
+			continue
+		}
+		if f.MediaKind == "image" || f.MediaKind == "audio" {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 func (e *Executor) buildMessages(req executor.ExecuteRequest, profile executor.ModelProfile) ([]map[string]any, error) {
+	if canUseNativeChatMessages(req) {
+		return e.buildNativeChatMessages(req, profile)
+	}
 	var msgs []map[string]any
 	if req.Instructions != "" {
 		msgs = append(msgs, map[string]any{
@@ -570,7 +628,155 @@ func (e *Executor) buildMessages(req executor.ExecuteRequest, profile executor.M
 	}
 
 	// Append native multi-turn tool call history when running inside the server tool loop.
-	for _, turn := range req.ToolHistory {
+	msgs = appendToolHistory(msgs, req.ToolHistory, profile)
+	return msgs, nil
+}
+
+func (e *Executor) buildNativeChatMessages(req executor.ExecuteRequest, profile executor.ModelProfile) ([]map[string]any, error) {
+	var msgs []map[string]any
+	if req.Instructions != "" {
+		msgs = append(msgs, map[string]any{
+			"role":    "system",
+			"content": req.Instructions,
+		})
+	}
+
+	var historyPrefix string
+	if req.Session.HistoryFile != "" {
+		data, err := executor.ReadWorkDirFile(req.WorkDir, req.Session.HistoryFile)
+		if err != nil {
+			return nil, fmt.Errorf("read history context: %w", err)
+		}
+		historyPrefix = "<conversation_context>\n" + string(data) + "\n</conversation_context>\n\n"
+	}
+
+	var imageParts []map[string]any
+	var mediaNotes strings.Builder
+	for _, f := range req.Files {
+		if f.RelativePath == req.Session.HistoryFile || (f.RelativePath == "./input/prompt.md" && f.ID == "") {
+			continue
+		}
+		data, err := executor.ReadWorkDirFile(req.WorkDir, f.RelativePath)
+		if err != nil {
+			return nil, fmt.Errorf("read file %s: %w", f.Name, err)
+		}
+		switch f.MediaKind {
+		case "image":
+			ct := f.ContentType
+			if ct == "" {
+				ct = "image/png"
+			}
+			imageParts = append(imageParts, map[string]any{
+				"type": "image_url",
+				"image_url": map[string]any{
+					"url": "data:" + ct + ";base64," + base64.StdEncoding.EncodeToString(data),
+				},
+			})
+			mediaNotes.WriteString(fmt.Sprintf("<attached_image file_id=%q name=%q content_type=%q/>\n\n", f.ID, f.Name, ct))
+		case "audio":
+			mediaNotes.WriteString(fmt.Sprintf("<attached_audio file_id=%q name=%q content_type=%q bytes=%d/>\n\n", f.ID, f.Name, f.ContentType, f.Size))
+		}
+	}
+
+	lastUserIdx := -1
+	for i := len(req.Messages) - 1; i >= 0; i-- {
+		if req.Messages[i].Role == "user" {
+			lastUserIdx = i
+			break
+		}
+	}
+
+	usedHistory := false
+	for i, m := range req.Messages {
+		switch m.Role {
+		case "assistant":
+			aMsg := map[string]any{
+				"role":    "assistant",
+				"content": m.Content,
+			}
+			if len(m.ToolCalls) > 0 {
+				tcArr := make([]map[string]any, 0, len(m.ToolCalls))
+				for _, tc := range m.ToolCalls {
+					args := strings.TrimSpace(tc.Arguments)
+					if args == "" {
+						args = "{}"
+					}
+					tcArr = append(tcArr, map[string]any{
+						"id":   tc.ID,
+						"type": "function",
+						"function": map[string]any{
+							"name":      tc.Name,
+							"arguments": args,
+						},
+					})
+				}
+				aMsg["tool_calls"] = tcArr
+			}
+			if profile.InterleavedReasoning {
+				aMsg["reasoning_content"] = m.Reasoning
+			}
+			msgs = append(msgs, aMsg)
+		case "tool":
+			tMsg := map[string]any{
+				"role":         "tool",
+				"tool_call_id": m.ToolCallID,
+				"content":      m.Content,
+			}
+			if m.Name != "" {
+				tMsg["name"] = m.Name
+			}
+			msgs = append(msgs, tMsg)
+		default:
+			txt := m.Content
+			if historyPrefix != "" && !usedHistory {
+				txt = historyPrefix + txt
+				usedHistory = true
+			}
+			if i == lastUserIdx {
+				if mediaNotes.Len() > 0 {
+					txt = mediaNotes.String() + txt
+				}
+				if req.Prompt != "" {
+					if txt != "" {
+						txt += "\n\n" + req.Prompt
+					} else {
+						txt = req.Prompt
+					}
+				}
+				if len(imageParts) > 0 {
+					parts := make([]map[string]any, 0, 1+len(imageParts))
+					if strings.TrimSpace(txt) != "" {
+						parts = append(parts, map[string]any{"type": "text", "text": txt})
+					}
+					parts = append(parts, imageParts...)
+					msgs = append(msgs, map[string]any{"role": "user", "content": parts})
+					continue
+				}
+			}
+			msgs = append(msgs, map[string]any{"role": "user", "content": txt})
+		}
+	}
+
+	if lastUserIdx < 0 && (req.Prompt != "" || len(imageParts) > 0 || mediaNotes.Len() > 0) {
+		txt := strings.TrimSpace(historyPrefix + mediaNotes.String() + req.Prompt)
+		if len(imageParts) > 0 {
+			parts := make([]map[string]any, 0, 1+len(imageParts))
+			if txt != "" {
+				parts = append(parts, map[string]any{"type": "text", "text": txt})
+			}
+			parts = append(parts, imageParts...)
+			msgs = append(msgs, map[string]any{"role": "user", "content": parts})
+		} else {
+			msgs = append(msgs, map[string]any{"role": "user", "content": txt})
+		}
+	}
+
+	msgs = appendToolHistory(msgs, req.ToolHistory, profile)
+	return msgs, nil
+}
+
+func appendToolHistory(msgs []map[string]any, history []executor.ToolTurn, profile executor.ModelProfile) []map[string]any {
+	for _, turn := range history {
 		tcArr := make([]map[string]any, 0, len(turn.ToolCalls))
 		for _, tc := range turn.ToolCalls {
 			tcArr = append(tcArr, map[string]any{
@@ -605,8 +811,7 @@ func (e *Executor) buildMessages(req executor.ExecuteRequest, profile executor.M
 			})
 		}
 	}
-
-	return msgs, nil
+	return msgs
 }
 
 func classifyHTTPErr(err error) *executor.ExecError {

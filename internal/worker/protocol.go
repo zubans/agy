@@ -67,6 +67,8 @@ type ExecuteMeta struct {
 	ProviderModel  string                    `json:"provider_model,omitempty"`
 	Instructions   string                    `json:"instructions,omitempty"`
 	Prompt         string                    `json:"prompt,omitempty"`
+	Messages       []executor.ChatMessage    `json:"messages,omitempty"`
+	Generation     executor.GenerationParams `json:"generation,omitempty"`
 	Tools          []executor.ToolDefinition `json:"tools,omitempty"`
 	ToolChoice     any                       `json:"tool_choice,omitempty"`
 	MCP            *executor.MCPConfig       `json:"mcp,omitempty"`
@@ -91,6 +93,7 @@ type ErrorPayload struct {
 // ResultPayload serializes executor.ExecuteResult in the terminal NDJSON frame.
 type ResultPayload struct {
 	Answer            string                      `json:"answer"`
+	Reasoning         string                      `json:"reasoning,omitempty"`
 	ProviderSessionID string                      `json:"provider_session_id,omitempty"`
 	Status            string                      `json:"status"`
 	FinishReason      string                      `json:"finish_reason,omitempty"`

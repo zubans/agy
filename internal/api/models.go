@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	"cli-ai-gateway/internal/executor"
@@ -28,6 +29,7 @@ type openAIModel struct {
 	Object        string   `json:"object"`
 	Created       int64    `json:"created"`
 	OwnedBy       string   `json:"owned_by"`
+	ContextLength int      `json:"context_length,omitempty"`
 	Kind          string   `json:"kind,omitempty"`
 	Strategy      string   `json:"strategy,omitempty"`
 	Available     *bool    `json:"available,omitempty"`
@@ -68,14 +70,15 @@ func (h *ModelsHandler) List(w http.ResponseWriter, r *http.Request) {
 					providers = append(providers, label)
 				}
 				entry := openAIModel{
-					ID:        pm.ID,
-					Object:    "model",
-					Created:   pm.CreatedAt,
-					OwnedBy:   owner,
-					Kind:      pm.Kind,
-					Strategy:  string(pm.Strategy),
-					Available: &avail,
-					Providers: providers,
+					ID:            pm.ID,
+					Object:        "model",
+					Created:       pm.CreatedAt,
+					OwnedBy:       owner,
+					ContextLength: inferPublishedContextLength(h.registry, pm),
+					Kind:          pm.Kind,
+					Strategy:      string(pm.Strategy),
+					Available:     &avail,
+					Providers:     providers,
 				}
 				if !avail && sel.EarliestReset > now {
 					entry.CooldownUntil = sel.EarliestReset
@@ -106,6 +109,7 @@ func (h *ModelsHandler) List(w http.ResponseWriter, r *http.Request) {
 			Object:        "model",
 			Created:       h.started,
 			OwnedBy:       "cli-gateway",
+			ContextLength: inferContextLength(m.Config.Provider, m.Config.Model, m.Config.ID),
 			Kind:          "single",
 			Available:     &avail,
 			CooldownUntil: coolUntil,
@@ -199,4 +203,65 @@ func (h *ModelsHandler) Capabilities(w http.ResponseWriter, r *http.Request) {
 		"object": "list",
 		"data":   out,
 	})
+}
+
+func inferPublishedContextLength(reg *executor.Registry, pm pools.PublishedModel) int {
+	best := 0
+	for _, t := range pm.Targets {
+		if !t.Enabled {
+			continue
+		}
+		prov := ""
+		if reg != nil {
+			if info, ok := reg.GetAny(t.ProviderID); ok {
+				prov = info.Config.Provider
+			}
+		}
+		c := inferContextLength(prov, t.ProviderModel, pm.ID)
+		if c > 0 && (best == 0 || c < best) {
+			best = c
+		}
+	}
+	if best == 0 {
+		best = inferContextLength("", "", pm.ID)
+	}
+	return best
+}
+
+// inferContextLength estimates a practical context_length for GET /v1/models so OpenAI-compatible
+// clients (such as KB's fetch-models) do not fall back to an 8k default window on 128k–200k models.
+func inferContextLength(provider, providerModel, modelID string) int {
+	combined := strings.ToLower(providerModel + " " + modelID + " " + provider)
+	for _, nonChat := range []string{"embed", "bge-", "e5-", "whisper", "tts"} {
+		if strings.Contains(combined, nonChat) {
+			return 0
+		}
+	}
+	switch {
+	case strings.Contains(combined, "claude"),
+		strings.Contains(combined, "gemini"),
+		strings.Contains(combined, "antigravity"),
+		strings.Contains(combined, "agy"),
+		strings.Contains(combined, "codex"),
+		strings.Contains(combined, "gpt-5"),
+		strings.Contains(combined, "kimi"),
+		strings.Contains(combined, "moonshot"):
+		return 200000
+	case strings.Contains(combined, "deepseek"),
+		strings.Contains(combined, "qwen"),
+		strings.Contains(combined, "gpt-4"),
+		strings.Contains(combined, "o3"),
+		strings.Contains(combined, "o4"),
+		strings.Contains(combined, "gemma"),
+		strings.Contains(combined, "llama"),
+		strings.Contains(combined, "mistral"),
+		strings.Contains(combined, "gpt-oss"):
+		return 131072
+	case provider == "antigravity" || provider == "claude" || provider == "codex" || provider == "gemini":
+		return 200000
+	case provider == "openai_compatible":
+		return 131072
+	default:
+		return 0
+	}
 }

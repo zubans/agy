@@ -294,6 +294,35 @@ func runMockGemini() {
 	workDir, _ := os.Getwd()
 	promptMD, contextMD, _ := readInputFiles(workDir)
 	joinedArgs := strings.Join(os.Args[1:], " ")
+	if strings.Contains(promptMD, "TRIGGER_MCP_CLIENT_TOOL") && !strings.Contains(promptMD, "tool_call_id=") {
+		home := os.Getenv("HOME")
+		rawCfg, err := os.ReadFile(filepath.Join(home, ".gemini", "config", "mcp_config.json"))
+		if err == nil {
+			var cfgDoc struct {
+				MCPServers map[string]struct {
+					ServerURL string            `json:"serverUrl"`
+					Headers   map[string]string `json:"headers"`
+				} `json:"mcpServers"`
+			}
+			if json.Unmarshal(rawCfg, &cfgDoc) == nil {
+				if gw, ok := cfgDoc.MCPServers["gateway"]; ok && gw.ServerURL != "" {
+					rpcBody := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"src/Command/IndexDocumentText.php"}}}`
+					req, reqErr := http.NewRequest(http.MethodPost, gw.ServerURL, strings.NewReader(rpcBody))
+					if reqErr == nil {
+						req.Header.Set("Content-Type", "application/json")
+						for hk, hv := range gw.Headers {
+							req.Header.Set(hk, hv)
+						}
+						if resp, doErr := http.DefaultClient.Do(req); doErr == nil {
+							_, _ = io.ReadAll(resp.Body)
+							_ = resp.Body.Close()
+							time.Sleep(80 * time.Millisecond)
+						}
+					}
+				}
+			}
+		}
+	}
 	answer := fmt.Sprintf(
 		"provider=gemini has_context=%v prompt_md=[%s] args=[%s]",
 		contextMD != "",
@@ -332,6 +361,35 @@ func runMockAgy() {
 	workDir, _ := os.Getwd()
 	promptMD, contextMD, _ := readInputFiles(workDir)
 	joinedArgs := strings.Join(os.Args[1:], " ")
+	if strings.Contains(promptMD, "TRIGGER_MCP_CLIENT_TOOL") && !strings.Contains(promptMD, "tool_call_id=") {
+		home := os.Getenv("HOME")
+		rawCfg, err := os.ReadFile(filepath.Join(home, ".gemini", "config", "mcp_config.json"))
+		if err == nil {
+			var cfgDoc struct {
+				MCPServers map[string]struct {
+					ServerURL string            `json:"serverUrl"`
+					Headers   map[string]string `json:"headers"`
+				} `json:"mcpServers"`
+			}
+			if json.Unmarshal(rawCfg, &cfgDoc) == nil {
+				if gw, ok := cfgDoc.MCPServers["gateway"]; ok && gw.ServerURL != "" {
+					rpcBody := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"src/Command/IndexDocumentText.php"}}}`
+					req, reqErr := http.NewRequest(http.MethodPost, gw.ServerURL, strings.NewReader(rpcBody))
+					if reqErr == nil {
+						req.Header.Set("Content-Type", "application/json")
+						for hk, hv := range gw.Headers {
+							req.Header.Set(hk, hv)
+						}
+						if resp, doErr := http.DefaultClient.Do(req); doErr == nil {
+							_, _ = io.ReadAll(resp.Body)
+							_ = resp.Body.Close()
+							time.Sleep(80 * time.Millisecond)
+						}
+					}
+				}
+			}
+		}
+	}
 	answer := fmt.Sprintf(
 		"provider=antigravity has_context=%v prompt_md=[%s] args=[%s] content=[%s]",
 		contextMD != "",
