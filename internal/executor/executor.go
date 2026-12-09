@@ -10,11 +10,12 @@ import (
 type EventType string
 
 const (
-	EventStarted   EventType = "started"
-	EventTextDelta EventType = "text_delta"
-	EventStatus    EventType = "status"
-	EventCompleted EventType = "completed"
-	EventError     EventType = "error"
+	EventStarted        EventType = "started"
+	EventTextDelta      EventType = "text_delta"
+	EventReasoningDelta EventType = "reasoning_delta"
+	EventStatus         EventType = "status"
+	EventCompleted      EventType = "completed"
+	EventError          EventType = "error"
 )
 
 // Capabilities honestly describes what an executor supports (Section 7.4, ADR-004).
@@ -61,6 +62,29 @@ type ToolTurn struct {
 	Reasoning     string           `json:"reasoning,omitempty"`
 	ToolCalls     []ToolCall       `json:"tool_calls"`
 	Results       []ToolCallResult `json:"results"`
+}
+
+// ChatMessage represents a single structured turn from an OpenAI Chat Completions / Responses conversation.
+type ChatMessage struct {
+	Role       string     `json:"role"`
+	Content    string     `json:"content,omitempty"`
+	Name       string     `json:"name,omitempty"`
+	Reasoning  string     `json:"reasoning,omitempty"`
+	ToolCallID string     `json:"tool_call_id,omitempty"`
+	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
+}
+
+// GenerationParams carries optional OpenAI generation controls across the gateway pipeline.
+type GenerationParams struct {
+	MaxTokens         int            `json:"max_tokens,omitempty"`
+	Temperature       *float64       `json:"temperature,omitempty"`
+	TopP              *float64       `json:"top_p,omitempty"`
+	Stop              []string       `json:"stop,omitempty"`
+	JSONMode          bool           `json:"json_mode,omitempty"`
+	ResponseFormat    map[string]any `json:"response_format,omitempty"`
+	PromptCacheKey    string         `json:"prompt_cache_key,omitempty"`
+	ReasoningEffort   string         `json:"reasoning_effort,omitempty"`
+	ParallelToolCalls *bool          `json:"parallel_tool_calls,omitempty"`
 }
 
 // GeneratedFileRef references a file artifact created by a server tool during a run.
@@ -115,6 +139,8 @@ type ExecuteRequest struct {
 	Files         []ExecuteFile
 	Instructions  string
 	Prompt        string
+	Messages      []ChatMessage
+	Generation    GenerationParams
 	Tools         []ToolDefinition
 	ToolChoice    any
 	ToolHistory   []ToolTurn

@@ -173,6 +173,11 @@ func (s *ResponsesSSE) Delta(text string) error {
 
 // Complete emits output_text.done, content_part.done, output_item.done, and response.completed.
 func (s *ResponsesSSE) Complete(fullText string, usage executor.Usage) error {
+	return s.CompleteWithTools(fullText, nil, usage)
+}
+
+// CompleteWithTools finalizes the text item, emits any function_call items, and sends response.completed.
+func (s *ResponsesSSE) CompleteWithTools(fullText string, toolCalls []executor.ToolCall, usage executor.Usage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -223,6 +228,55 @@ func (s *ResponsesSSE) Complete(fullText string, usage executor.Usage) error {
 		return err
 	}
 
+	outputItems := make([]any, 0, 1+len(toolCalls))
+	outputItems = append(outputItems, item)
+
+	for i, tc := range toolCalls {
+		outIdx := i + 1
+		fcID := "fc_" + tc.ID
+		if err := writeSSEEvent(s.w, "response.output_item.added", map[string]any{
+			"type":            "response.output_item.added",
+			"sequence_number": s.nextSeq(),
+			"output_index":    outIdx,
+			"item": map[string]any{
+				"id":        fcID,
+				"type":      "function_call",
+				"status":    "in_progress",
+				"call_id":   tc.ID,
+				"name":      tc.Name,
+				"arguments": "",
+			},
+		}); err != nil {
+			return err
+		}
+		if err := writeSSEEvent(s.w, "response.function_call_arguments.done", map[string]any{
+			"type":            "response.function_call_arguments.done",
+			"sequence_number": s.nextSeq(),
+			"item_id":         fcID,
+			"output_index":    outIdx,
+			"arguments":       tc.Arguments,
+		}); err != nil {
+			return err
+		}
+		fcItem := map[string]any{
+			"id":        fcID,
+			"type":      "function_call",
+			"status":    "completed",
+			"call_id":   tc.ID,
+			"name":      tc.Name,
+			"arguments": tc.Arguments,
+		}
+		if err := writeSSEEvent(s.w, "response.output_item.done", map[string]any{
+			"type":            "response.output_item.done",
+			"sequence_number": s.nextSeq(),
+			"output_index":    outIdx,
+			"item":            fcItem,
+		}); err != nil {
+			return err
+		}
+		outputItems = append(outputItems, fcItem)
+	}
+
 	resp := map[string]any{
 		"id":                   s.responseID,
 		"object":               "response",
@@ -230,7 +284,7 @@ func (s *ResponsesSSE) Complete(fullText string, usage executor.Usage) error {
 		"status":               "completed",
 		"model":                s.model,
 		"previous_response_id": s.prevRespID,
-		"output":               []any{item},
+		"output":               outputItems,
 		"usage": map[string]any{
 			"input_tokens":  usage.InputTokens,
 			"output_tokens": usage.OutputTokens,
@@ -281,13 +335,15 @@ func (s *ResponsesSSE) Fail(errType, code, message string) {
 
 // ChatCompletionsSSE emits OpenAI `chat.completion.chunk` SSE events (Section 6.7 & 9.1).
 type ChatCompletionsSSE struct {
-	w       http.ResponseWriter
-	mu      sync.Mutex
-	id      string
-	model   string
-	created int64
-	started bool
-	closed  bool
+	w             http.ResponseWriter
+	mu            sync.Mutex
+	id            string
+	model         string
+	created       int64
+	includeUsage  *bool
+	started       bool
+	sentReasoning bool
+	closed        bool
 }
 
 // NewChatCompletionsSSE initializes a Chat Completions SSE translator.
@@ -298,6 +354,13 @@ func NewChatCompletionsSSE(w http.ResponseWriter, model string, created int64) *
 		model:   model,
 		created: created,
 	}
+}
+
+// SetIncludeUsage configures stream_options.include_usage behavior.
+func (c *ChatCompletionsSSE) SetIncludeUsage(include *bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.includeUsage = include
 }
 
 func (c *ChatCompletionsSSE) Start() error {
@@ -353,17 +416,63 @@ func (c *ChatCompletionsSSE) Delta(text string) error {
 	})
 }
 
+func (c *ChatCompletionsSSE) ReasoningDelta(text string) error {
+	if text == "" {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil
+	}
+	c.sentReasoning = true
+	return writeSSEEvent(c.w, "", map[string]any{
+		"id":      c.id,
+		"object":  "chat.completion.chunk",
+		"created": c.created,
+		"model":   c.model,
+		"choices": []map[string]any{
+			{
+				"index":         0,
+				"delta":         map[string]any{"reasoning_content": text},
+				"finish_reason": nil,
+			},
+		},
+	})
+}
+
 func (c *ChatCompletionsSSE) Complete(usage executor.Usage) error {
-	return c.CompleteWithTools(nil, usage)
+	return c.CompleteWithToolsAndReasoning(nil, "", usage)
 }
 
 func (c *ChatCompletionsSSE) CompleteWithTools(toolCalls []executor.ToolCall, usage executor.Usage) error {
+	return c.CompleteWithToolsAndReasoning(toolCalls, "", usage)
+}
+
+func (c *ChatCompletionsSSE) CompleteWithToolsAndReasoning(toolCalls []executor.ToolCall, reasoning string, usage executor.Usage) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
 		return nil
 	}
 	c.closed = true
+	if !c.sentReasoning && reasoning != "" {
+		if err := writeSSEEvent(c.w, "", map[string]any{
+			"id":      c.id,
+			"object":  "chat.completion.chunk",
+			"created": c.created,
+			"model":   c.model,
+			"choices": []map[string]any{
+				{
+					"index":         0,
+					"delta":         map[string]any{"reasoning_content": reasoning},
+					"finish_reason": nil,
+				},
+			},
+		}); err != nil {
+			return err
+		}
+	}
 	finishReason := "stop"
 	if len(toolCalls) > 0 {
 		finishReason = "tool_calls"
@@ -408,7 +517,11 @@ func (c *ChatCompletionsSSE) CompleteWithTools(toolCalls []executor.ToolCall, us
 			},
 		},
 	}
-	if usage.Available {
+	emitUsage := usage.Available
+	if c.includeUsage != nil {
+		emitUsage = *c.includeUsage
+	}
+	if emitUsage {
 		chunk["usage"] = map[string]any{
 			"prompt_tokens":     usage.InputTokens,
 			"completion_tokens": usage.OutputTokens,

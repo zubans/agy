@@ -13,7 +13,7 @@ CLI AI Gateway implements a focused subset of the OpenAI HTTP API tailored for e
 ## Supported Endpoints
 
 ### `GET /v1/models`
-- Returns `{"object": "list", "data": [...]}` containing configured models enabled for the caller's API key.
+- Returns `{"object": "list", "data": [...]}` containing configured models enabled for the caller's API key (including inferred `context_length` for chat/coding models so OpenAI-compatible clients do not fall back to 8k context defaults).
 - Service diagnostics endpoint `GET /v1/executors` exposes per-model executor capabilities (`streaming`, `session_resume`, `model_selection`, `file_input`, `supported_formats`, `token_usage`) and live readiness without leaking secrets or binary arguments.
 
 ### `POST /v1/files`
@@ -42,8 +42,9 @@ Supported request fields:
 - `stream` (optional `boolean`, SSE mode)
 - `previous_response_id` (optional `string`, continues the owning client's session)
 - `instructions` (optional `string`)
+- Generation & client compatibility options: `max_output_tokens` (and aliases `max_completion_tokens`, `max_tokens`), `temperature`, `top_p`, `prompt_cache_key`, `reasoning` (`effort`), `text` (`format` for JSON mode), `truncation`, `store`, `metadata`, `user`, `service_tier`, `include`.
 
-Unsupported top-level fields (such as `temperature`, `top_p`, `reasoning`, `background`, `max_output_tokens`, `metadata`, `store`, `include`, etc.) are rejected with `400 invalid_request_error`.
+Unknown or unsupported top-level fields (such as `logit_bias`, `functions`, etc.) are rejected with `400 invalid_request_error` (`code: "unsupported_parameter"`).
 
 Streaming (`stream: true`) emits OpenAI Responses API SSE events (`event:` + `data:`):
 - `response.created`
@@ -60,13 +61,14 @@ Streaming (`stream: true`) emits OpenAI Responses API SSE events (`event:` + `da
 ### `POST /v1/chat/completions`
 Supported request fields:
 - `model` (required `string`)
-- `messages` (required non-empty array of `{role, content}` with `system`, `developer`, `user`, `assistant`, `tool`; `content` supports text, `image_url`, `input_audio`, `file`)
+- `messages` (required non-empty array of `{role, content}` with `system`, `developer`, `user`, `assistant`, `tool`; `content` may be `null` on `assistant`/`tool` turns and supports text, `image_url`, `input_audio`, `file`; `assistant` messages also accept and return `reasoning_content` / `tool_calls`, and `tool` messages accept `tool_call_id` and `name`/`tool_name`)
 - `tools` (optional array of OpenAI `function` tools), `tool_choice`, `parallel_tool_calls`
-- `stream` (optional `boolean`)
+- `stream` (optional `boolean`) and `stream_options` (`{"include_usage": true|false}`)
+- Generation & client compatibility options: `max_completion_tokens`, `max_tokens`, `temperature`, `top_p`, `stop`, `response_format` (`text`, `json_object`, `json_schema`), `prompt_cache_key`, `reasoning_effort`, `presence_penalty`, `frequency_penalty`, `seed`, `user`, `metadata`, `store`, `service_tier`, `n` (`1`).
 
-Unsupported fields (`functions`, `temperature`, `n`, `max_tokens`, etc.) are rejected with `400 invalid_request_error`.
+Legacy or unknown fields (`functions`, `function_call`, `logit_bias`, etc.) are rejected with `400 invalid_request_error` (`code: "unsupported_parameter"`).
 
-Streaming (`stream: true`) emits `chat.completion.chunk` SSE events (including `delta.tool_calls` and `finish_reason: "tool_calls"` when client tools are invoked) terminated by `data: [DONE]`.
+Streaming (`stream: true`) emits `chat.completion.chunk` SSE events (including `delta.reasoning_content`, `delta.tool_calls`, `finish_reason: "tool_calls"`, and final `usage` according to `stream_options.include_usage`) terminated by `data: [DONE]`.
 
 ### Multimodal Media Facades & Server-Side Model Tools (ADR-004)
 - `POST /v1/audio/transcriptions` — multipart audio STT (auto-chunks >25 min recordings via `ffmpeg` with 10s overlap → configured Whisper backend or `audio_in` pool model).

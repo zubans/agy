@@ -33,6 +33,8 @@ type parsedResponsesReq struct {
 	Instructions       string
 	FileIDs            []string
 	TextParts          []string
+	Messages           []executor.ChatMessage
+	Generation         executor.GenerationParams
 	Tools              []executor.ToolDefinition
 	ToolChoice         any
 	InlineMedia        []inlineMediaBlob
@@ -73,7 +75,7 @@ func (h *ResponsesHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	inlineText := strings.Join(req.TextParts, "\n\n")
-	executeResponseFlow(r.Context(), w, h.runner, principal, req.Model, req.PreviousResponseID, req.Instructions, dedupeStrings(allFileIDs), inlineText, req.Tools, req.ToolChoice, req.Stream)
+	executeResponseFlow(r.Context(), w, h.runner, principal, req.Model, req.PreviousResponseID, req.Instructions, dedupeStrings(allFileIDs), inlineText, req.Messages, req.Generation, req.Tools, req.ToolChoice, req.Stream)
 }
 
 // ExecutePlayground runs an interactive Web Admin playground request through the Responses pipeline.
@@ -89,7 +91,7 @@ func (rn *Runner) ExecutePlayground(ctx context.Context, w http.ResponseWriter, 
 		AllowedModels: []string{"*"},
 		MaxConcurrent: rn.cfg.Limits.MaxGlobalProcesses,
 	}
-	executeResponseFlow(ctx, w, rn, principal, in.ModelID, in.PreviousResponseID, in.Instructions, in.FileIDs, in.Prompt, nil, nil, in.Stream)
+	executeResponseFlow(ctx, w, rn, principal, in.ModelID, in.PreviousResponseID, in.Instructions, in.FileIDs, in.Prompt, nil, executor.GenerationParams{}, nil, nil, in.Stream)
 }
 
 func executeResponseFlow(
@@ -102,6 +104,8 @@ func executeResponseFlow(
 	instructions string,
 	fileIDs []string,
 	inlineText string,
+	messages []executor.ChatMessage,
+	generation executor.GenerationParams,
 	clientTools []executor.ToolDefinition,
 	toolChoice any,
 	stream bool,
@@ -127,6 +131,8 @@ func executeResponseFlow(
 		InlinePromptMD:     inlinePromptMD,
 		PromptNote:         promptNote,
 		HistoryEntry:       historyEntry,
+		Messages:           messages,
+		Generation:         generation,
 		Tools:              clientTools,
 		ToolChoice:         toolChoice,
 		Stream:             stream,
@@ -157,7 +163,7 @@ func executeResponseFlow(
 			return
 		}
 		if sse != nil {
-			_ = sse.Complete(out.Result.Answer, out.Result.Usage)
+			_ = sse.CompleteWithTools(out.Result.Answer, out.Result.ToolCalls, out.Result.Usage)
 		}
 		return
 	}
@@ -241,14 +247,28 @@ func parseResponsesRequest(body io.Reader) (parsedResponsesReq, string, string, 
 	}
 
 	allowed := map[string]bool{
-		"model":                true,
-		"input":                true,
-		"stream":               true,
-		"previous_response_id": true,
-		"instructions":         true,
-		"tools":                true,
-		"tool_choice":          true,
-		"parallel_tool_calls":  true,
+		"model":                 true,
+		"input":                 true,
+		"stream":                true,
+		"previous_response_id":  true,
+		"instructions":          true,
+		"tools":                 true,
+		"tool_choice":           true,
+		"parallel_tool_calls":   true,
+		"max_output_tokens":     true,
+		"max_completion_tokens": true,
+		"max_tokens":            true,
+		"prompt_cache_key":      true,
+		"temperature":           true,
+		"top_p":                 true,
+		"store":                 true,
+		"metadata":              true,
+		"user":                  true,
+		"truncation":            true,
+		"service_tier":          true,
+		"reasoning":             true,
+		"text":                  true,
+		"include":               true,
 	}
 	for k := range fields {
 		if !allowed[k] {
@@ -267,6 +287,10 @@ func parseResponsesRequest(body io.Reader) (parsedResponsesReq, string, string, 
 		if err := json.Unmarshal(rawStream, &out.Stream); err != nil {
 			return out, "stream", "invalid_parameter", "Parameter 'stream' must be a boolean"
 		}
+	}
+
+	if errParam, errCode, errMsg := parseResponsesGenerationFields(fields, &out.Generation); errCode != "" {
+		return out, errParam, errCode, errMsg
 	}
 
 	if rawTools, ok := fields["tools"]; ok && !isJSONNull(rawTools) {
@@ -343,6 +367,11 @@ func parseResponsesRequest(body io.Reader) (parsedResponsesReq, string, string, 
 				_ = json.Unmarshal(v, &outputStr)
 			}
 			out.TextParts = append(out.TextParts, fmt.Sprintf("[function_call_output call_id=%s]\n%s", callID, outputStr))
+			out.Messages = append(out.Messages, executor.ChatMessage{
+				Role:       "tool",
+				ToolCallID: callID,
+				Content:    outputStr,
+			})
 			continue
 		}
 		if itemType == "function_call" {
@@ -356,7 +385,19 @@ func parseResponsesRequest(body io.Reader) (parsedResponsesReq, string, string, 
 			if v, ok := itemObj["arguments"]; ok {
 				_ = json.Unmarshal(v, &argsStr)
 			}
+			if strings.TrimSpace(argsStr) == "" {
+				argsStr = "{}"
+			}
 			out.TextParts = append(out.TextParts, fmt.Sprintf("[function_call call_id=%s] %s(%s)", callID, name, argsStr))
+			tc := executor.ToolCall{ID: callID, Name: name, Arguments: argsStr}
+			if n := len(out.Messages); n > 0 && out.Messages[n-1].Role == "assistant" {
+				out.Messages[n-1].ToolCalls = append(out.Messages[n-1].ToolCalls, tc)
+			} else {
+				out.Messages = append(out.Messages, executor.ChatMessage{
+					Role:      "assistant",
+					ToolCalls: []executor.ToolCall{tc},
+				})
+			}
 			continue
 		}
 
@@ -386,6 +427,14 @@ func parseResponsesRequest(body io.Reader) (parsedResponsesReq, string, string, 
 				}
 			} else if contentStr != "" {
 				out.TextParts = append(out.TextParts, contentStr)
+				msgRole := role
+				if msgRole == "" {
+					msgRole = "user"
+				}
+				out.Messages = append(out.Messages, executor.ChatMessage{
+					Role:    msgRole,
+					Content: contentStr,
+				})
 			}
 			continue
 		}
@@ -394,9 +443,30 @@ func parseResponsesRequest(body io.Reader) (parsedResponsesReq, string, string, 
 		if err := json.Unmarshal(cRaw, &parts); err != nil {
 			return out, "input", "invalid_parameter", "Message 'content' must be a string or array of content parts"
 		}
+		beforeTextCount := len(out.TextParts)
 		for _, part := range parts {
 			if errCode, errMsg := parseContentPart(part, &out); errCode != "" {
 				return out, "input", errCode, errMsg
+			}
+		}
+		if len(out.TextParts) > beforeTextCount {
+			msgRole := role
+			if msgRole == "" {
+				msgRole = "user"
+			}
+			if msgRole == "system" || msgRole == "developer" {
+				joined := strings.Join(out.TextParts[beforeTextCount:], "\n\n")
+				out.TextParts = out.TextParts[:beforeTextCount]
+				if out.Instructions != "" {
+					out.Instructions += "\n\n" + joined
+				} else {
+					out.Instructions = joined
+				}
+			} else {
+				out.Messages = append(out.Messages, executor.ChatMessage{
+					Role:    msgRole,
+					Content: strings.Join(out.TextParts[beforeTextCount:], "\n"),
+				})
 			}
 		}
 	}
@@ -528,4 +598,51 @@ func randomMsgID() string {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
 	return "msg_" + hex.EncodeToString(b[:])
+}
+
+func parseResponsesGenerationFields(fields map[string]json.RawMessage, gen *executor.GenerationParams) (string, string, string) {
+	if errParam, errCode, errMsg := parseChatGenerationFields(fields, gen); errCode != "" {
+		return errParam, errCode, errMsg
+	}
+	if rawMaxOut, ok := fields["max_output_tokens"]; ok && !isJSONNull(rawMaxOut) {
+		var v int
+		if err := json.Unmarshal(rawMaxOut, &v); err != nil || v <= 0 {
+			return "max_output_tokens", "invalid_parameter", "Parameter 'max_output_tokens' must be a positive integer"
+		}
+		gen.MaxTokens = v
+	}
+	if rawTrunc, ok := fields["truncation"]; ok && !isJSONNull(rawTrunc) {
+		var s string
+		if err := json.Unmarshal(rawTrunc, &s); err != nil || (s != "auto" && s != "disabled") {
+			return "truncation", "invalid_parameter", "Parameter 'truncation' must be 'auto' or 'disabled'"
+		}
+	}
+	if rawReasoning, ok := fields["reasoning"]; ok && !isJSONNull(rawReasoning) {
+		var obj map[string]any
+		if err := json.Unmarshal(rawReasoning, &obj); err != nil {
+			return "reasoning", "invalid_parameter", "Parameter 'reasoning' must be an object"
+		}
+		if eff, ok := obj["effort"].(string); ok {
+			gen.ReasoningEffort = eff
+		}
+	}
+	if rawText, ok := fields["text"]; ok && !isJSONNull(rawText) {
+		var obj map[string]any
+		if err := json.Unmarshal(rawText, &obj); err != nil {
+			return "text", "invalid_parameter", "Parameter 'text' must be an object"
+		}
+		if fmtObj, ok := obj["format"].(map[string]any); ok {
+			if t, _ := fmtObj["type"].(string); t == "json_object" || t == "json_schema" {
+				gen.JSONMode = true
+				gen.ResponseFormat = fmtObj
+			}
+		}
+	}
+	if rawInc, ok := fields["include"]; ok && !isJSONNull(rawInc) {
+		var list []string
+		if err := json.Unmarshal(rawInc, &list); err != nil {
+			return "include", "invalid_parameter", "Parameter 'include' must be an array of strings"
+		}
+	}
+	return "", "", ""
 }

@@ -1,6 +1,9 @@
 package antigravity
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -85,5 +88,70 @@ func TestBuildArgs_NormalizesTabbedProviderModel(t *testing.T) {
 	wantPlain := []string{"--input-format", "stream-json", "--output-format", "stream-json", "--model", "Gemini 3.8 Flash (Low)"}
 	if !slices.Equal(argsPlain, wantPlain) {
 		t.Fatalf("buildArgs(plain) = %#v, want %#v", argsPlain, wantPlain)
+	}
+
+	argsMCP := exec.buildArgs(executor.ExecuteRequest{
+		ProviderModel: "gemini-4-hydrogen-low",
+		MCP:           &executor.MCPConfig{URL: "http://gateway:7070/internal/mcp/run_1", Token: "tok"},
+	})
+	wantMCP := []string{"--input-format", "stream-json", "--output-format", "stream-json", "--model", "gemini-4-hydrogen-low", "--dangerously-skip-permissions"}
+	if !slices.Equal(argsMCP, wantMCP) {
+		t.Fatalf("buildArgs(mcp) = %#v, want %#v", argsMCP, wantMCP)
+	}
+}
+
+func TestRegisterAgyHomeMCP_WritesServerURLAndCleansUp(t *testing.T) {
+	home := t.TempDir()
+	cfgDir := filepath.Join(home, ".gemini", "config")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(cfgDir, "mcp_config.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"mcpServers":{"existing":{"serverUrl":"http://example/mcp"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	unlock := lockAgyHome(home)
+	defer unlock()
+
+	cleanup, err := registerAgyHomeMCP(home, "gateway", &executor.MCPConfig{
+		URL:   "http://gateway:7070/internal/mcp/run_42",
+		Token: "secret-run-token",
+	})
+	if err != nil {
+		t.Fatalf("registerAgyHomeMCP: %v", err)
+	}
+
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed map[string]map[string]any
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	gwEntry, ok := parsed["mcpServers"]["gateway"].(map[string]any)
+	if !ok || gwEntry["serverUrl"] != "http://gateway:7070/internal/mcp/run_42" {
+		t.Fatalf("expected serverUrl in gateway entry, got %#v", parsed)
+	}
+	if _, keepExisting := parsed["mcpServers"]["existing"]; !keepExisting {
+		t.Fatalf("expected existing MCP entry preserved, got %#v", parsed)
+	}
+
+	cleanup()
+
+	rawAfter, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var after map[string]map[string]any
+	if err := json.Unmarshal(rawAfter, &after); err != nil {
+		t.Fatal(err)
+	}
+	if _, stillThere := after["mcpServers"]["gateway"]; stillThere {
+		t.Fatalf("expected gateway entry removed after cleanup, got %#v", after)
+	}
+	if _, keepExisting := after["mcpServers"]["existing"]; !keepExisting {
+		t.Fatalf("expected existing entry preserved after cleanup, got %#v", after)
 	}
 }

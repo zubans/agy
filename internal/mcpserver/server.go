@@ -255,9 +255,6 @@ func (s *Server) HandleHTTP(w http.ResponseWriter, r *http.Request) {
 			sess.mu.Lock()
 			sess.capturedCalls = append(sess.capturedCalls, call)
 			sess.mu.Unlock()
-			if sess.OnClientToolCall != nil {
-				sess.OnClientToolCall(call)
-			}
 			writeRPC(w, rpcResponse{
 				JSONRPC: "2.0",
 				ID:      req.ID,
@@ -268,6 +265,12 @@ func (s *Server) HandleHTTP(w http.ResponseWriter, r *http.Request) {
 					"isError": false,
 				},
 			})
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			if sess.OnClientToolCall != nil {
+				sess.OnClientToolCall(call)
+			}
 			return
 		}
 

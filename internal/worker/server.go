@@ -236,6 +236,8 @@ func (s *Server) handleExecute(w http.ResponseWriter, r *http.Request) {
 		Files:         stagedFiles,
 		Instructions:  meta.Instructions,
 		Prompt:        meta.Prompt,
+		Messages:      meta.Messages,
+		Generation:    meta.Generation,
 		Tools:         meta.Tools,
 		ToolChoice:    meta.ToolChoice,
 		MCP:           meta.MCP,
@@ -402,6 +404,7 @@ func writePartToFile(part *multipart.Part, destPath string, maxBytes int64) (int
 func encodeDoneFrame(res executor.ExecuteResult, execErr error) StreamFrame {
 	payload := &ResultPayload{
 		Answer:            res.Answer,
+		Reasoning:         res.Reasoning,
 		ProviderSessionID: res.ProviderSessionID,
 		Status:            res.Status,
 		FinishReason:      res.FinishReason,

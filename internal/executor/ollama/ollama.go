@@ -170,6 +170,25 @@ func (e *Executor) Execute(ctx context.Context, req executor.ExecuteRequest, emi
 		}
 		payload["tools"] = ollamaTools
 	}
+	options := map[string]any{}
+	if req.Generation.MaxTokens > 0 {
+		options["num_predict"] = req.Generation.MaxTokens
+	}
+	if req.Generation.Temperature != nil {
+		options["temperature"] = *req.Generation.Temperature
+	}
+	if req.Generation.TopP != nil {
+		options["top_p"] = *req.Generation.TopP
+	}
+	if len(req.Generation.Stop) > 0 {
+		options["stop"] = req.Generation.Stop
+	}
+	if len(options) > 0 {
+		payload["options"] = options
+	}
+	if req.Generation.JSONMode {
+		payload["format"] = "json"
+	}
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
 		return executor.ExecuteResult{Status: "failed", ExitCode: -1}, err
@@ -272,7 +291,19 @@ func (e *Executor) Execute(ctx context.Context, req executor.ExecuteRequest, emi
 						}
 						return executor.ExecuteResult{Status: "failed", Error: execErr}, execErr
 					}
-					reasoning.WriteString(chunk.Message.Thinking)
+					if chunk.Message.Thinking != "" {
+						reasoning.WriteString(chunk.Message.Thinking)
+						if emit != nil {
+							if err := emit(executor.Event{
+								Type:      executor.EventReasoningDelta,
+								Text:      chunk.Message.Thinking,
+								RawType:   "ollama_chunk",
+								Timestamp: time.Now(),
+							}); err != nil {
+								return executor.ExecuteResult{Status: "failed"}, err
+							}
+						}
+					}
 					if chunk.Message.Content != "" {
 						answer.WriteString(chunk.Message.Content)
 						if emit != nil {
@@ -354,7 +385,29 @@ func (e *Executor) Execute(ctx context.Context, req executor.ExecuteRequest, emi
 	}, nil
 }
 
+func canUseNativeOllamaMessages(req executor.ExecuteRequest) bool {
+	if len(req.Messages) == 0 {
+		return false
+	}
+	for _, f := range req.Files {
+		if f.RelativePath == req.Session.HistoryFile {
+			continue
+		}
+		if f.RelativePath == "./input/prompt.md" && f.ID == "" {
+			continue
+		}
+		if f.MediaKind == "image" || f.MediaKind == "audio" {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 func (e *Executor) buildMessages(req executor.ExecuteRequest) ([]map[string]any, error) {
+	if canUseNativeOllamaMessages(req) {
+		return e.buildNativeChatMessages(req)
+	}
 	var msgs []map[string]any
 	if req.Instructions != "" {
 		msgs = append(msgs, map[string]any{
@@ -408,6 +461,124 @@ func (e *Executor) buildMessages(req executor.ExecuteRequest) ([]map[string]any,
 		userMsg["images"] = imagesB64
 	}
 	msgs = append(msgs, userMsg)
+	return append(msgs, toolHistoryMessages(req.ToolHistory)...), nil
+}
+
+func (e *Executor) buildNativeChatMessages(req executor.ExecuteRequest) ([]map[string]any, error) {
+	var msgs []map[string]any
+	if req.Instructions != "" {
+		msgs = append(msgs, map[string]any{
+			"role":    "system",
+			"content": req.Instructions,
+		})
+	}
+
+	var historyPrefix string
+	if req.Session.HistoryFile != "" {
+		data, err := executor.ReadWorkDirFile(req.WorkDir, req.Session.HistoryFile)
+		if err != nil {
+			return nil, fmt.Errorf("read history context: %w", err)
+		}
+		historyPrefix = "<conversation_context>\n" + string(data) + "\n</conversation_context>\n\n"
+	}
+
+	var imagesB64 []string
+	var mediaNotes strings.Builder
+	for _, f := range req.Files {
+		if f.RelativePath == req.Session.HistoryFile || (f.RelativePath == "./input/prompt.md" && f.ID == "") {
+			continue
+		}
+		data, err := executor.ReadWorkDirFile(req.WorkDir, f.RelativePath)
+		if err != nil {
+			return nil, fmt.Errorf("read file %s: %w", f.Name, err)
+		}
+		switch f.MediaKind {
+		case "image":
+			imagesB64 = append(imagesB64, base64.StdEncoding.EncodeToString(data))
+			mediaNotes.WriteString(fmt.Sprintf("<attached_image file_id=%q name=%q content_type=%q/>\n\n", f.ID, f.Name, f.ContentType))
+		case "audio":
+			mediaNotes.WriteString(fmt.Sprintf("<attached_audio file_id=%q name=%q content_type=%q bytes=%d/>\n\n", f.ID, f.Name, f.ContentType, f.Size))
+		}
+	}
+
+	lastUserIdx := -1
+	for i := len(req.Messages) - 1; i >= 0; i-- {
+		if req.Messages[i].Role == "user" {
+			lastUserIdx = i
+			break
+		}
+	}
+
+	usedHistory := false
+	for i, m := range req.Messages {
+		switch m.Role {
+		case "assistant":
+			aMsg := map[string]any{
+				"role":    "assistant",
+				"content": m.Content,
+			}
+			if len(m.ToolCalls) > 0 {
+				calls := make([]map[string]any, 0, len(m.ToolCalls))
+				for _, tc := range m.ToolCalls {
+					args := map[string]any{}
+					_ = json.Unmarshal([]byte(tc.Arguments), &args)
+					calls = append(calls, map[string]any{
+						"function": map[string]any{"name": tc.Name, "arguments": args},
+					})
+				}
+				aMsg["tool_calls"] = calls
+			}
+			if m.Reasoning != "" {
+				aMsg["thinking"] = m.Reasoning
+			}
+			msgs = append(msgs, aMsg)
+		case "tool":
+			tMsg := map[string]any{
+				"role":    "tool",
+				"content": m.Content,
+			}
+			if m.Name != "" {
+				tMsg["tool_name"] = m.Name
+			}
+			msgs = append(msgs, tMsg)
+		default:
+			txt := m.Content
+			if historyPrefix != "" && !usedHistory {
+				txt = historyPrefix + txt
+				usedHistory = true
+			}
+			uMsg := map[string]any{"role": "user"}
+			if i == lastUserIdx {
+				if mediaNotes.Len() > 0 {
+					txt = mediaNotes.String() + txt
+				}
+				if req.Prompt != "" {
+					if txt != "" {
+						txt += "\n\n" + req.Prompt
+					} else {
+						txt = req.Prompt
+					}
+				}
+				if len(imagesB64) > 0 {
+					uMsg["images"] = imagesB64
+				}
+			}
+			uMsg["content"] = txt
+			msgs = append(msgs, uMsg)
+		}
+	}
+
+	if lastUserIdx < 0 && (req.Prompt != "" || len(imagesB64) > 0 || mediaNotes.Len() > 0) {
+		uMsg := map[string]any{
+			"role":    "user",
+			"content": strings.TrimSpace(historyPrefix + mediaNotes.String() + req.Prompt),
+		}
+		if len(imagesB64) > 0 {
+			uMsg["images"] = imagesB64
+		}
+		msgs = append(msgs, uMsg)
+	}
+
 	return append(msgs, toolHistoryMessages(req.ToolHistory)...), nil
 }
 
