@@ -314,6 +314,9 @@ func (e *Executor) buildArgs(req executor.ExecuteRequest, sysPromptFile, mcpConf
 	}
 	if mcpConfigFile != "" {
 		args = append(args, "--mcp-config", mcpConfigFile)
+		// --tools only lists available tools; in dontAsk mode anything not
+		// pre-approved is denied, so gateway MCP tools need an explicit allow.
+		args = append(args, "--allowedTools", "mcp__gateway__*")
 	}
 	if !e.cfg.AllowCommands {
 		args = append(args, "--restricted")
