@@ -154,6 +154,8 @@ curl -s http://127.0.0.1:7070/ready
 - Права инструментов повторяют политику gateway: при `fs_access: workspace-read` и `allow_commands: false` (дефолт для сгенерированных воркеров) запускается read-only агент `plan` и запрещены `edit`/`bash`/`task`/`webfetch`/`websearch`/`codesearch`/`external_directory`; при `workspace-write`/`allow_commands: true` — агент `build` с редактированием. Системный промпт передаётся файлом instructions, snapshots отключены, шаринг сессий выключен.
 - Серверные инструменты и клиентские tools вызывающей системы (например, KB TaskAgent с `read_file`) прокидываются в воркер как remote MCP-сервер `gateway` в per-run конфиге — совместимость с КБ проверена интеграционным тестом `TestKB_OpencodeWorkerTaskAgentAndConnectionProbe` (`tests/kb_compat_test.go`) и реальным бинарём против gateway MCP.
 
+Полная инструкция по OpenCode-воркерам (установка, авторизация провайдеров, публикация моделей, пулы, обновление версии, диагностика) — в [docs/opencode.md](opencode.md).
+
 ## 5. Повседневное управление, логи и рестарт
 
 ```bash

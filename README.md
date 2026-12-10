@@ -140,6 +140,8 @@ How it works:
 - Gateway MCP tools (server-side tools and KB TaskAgent client tools such as `read_file`) are injected as a remote `gateway` MCP server in the same per-run config — verified end-to-end against both the mock KB flow (`tests/kb_compat_test.go`) and the real binary connecting to the gateway MCP server.
 - One OpenCode worker can front any provider configured in its volume (`opencode auth login` per provider, or provider API keys via the model `env` config), and is therefore a natural fit for subscription logins and OpenCode-specific agents/MCP/plugins.
 
+Step-by-step instructions (adding the worker, logging in providers, publishing models, KB capabilities, troubleshooting) — in [docs/opencode.md](docs/opencode.md).
+
 ## Web Admin Console (`/admin/`)
 
 Open `http://127.0.0.1:7070/admin/` and sign in with `GATEWAY_ADMIN_TOKEN` from `.env`:
