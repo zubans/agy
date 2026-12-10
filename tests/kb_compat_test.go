@@ -207,6 +207,254 @@ func TestKB_AgyWorkerTaskAgentAndConnectionProbe(t *testing.T) {
 	}
 }
 
+// TestKB_OpencodeWorkerTaskAgentAndConnectionProbe verifies the same KB request flow as the
+// agy variant (fetch-models context_length, connection probe with max_completion_tokens,
+// TaskAgent tools round-trip via gateway MCP with multi-turn tool results, /v1/responses)
+// against a published OpenCode worker model. The mock opencode binary reads the remote MCP
+// endpoint from OPENCODE_CONFIG_CONTENT, exactly like the real CLI would.
+func TestKB_OpencodeWorkerTaskAgentAndConnectionProbe(t *testing.T) {
+	const workerToken = "kb-worker-secret"
+	t.Setenv("GATEWAY_WORKER_TOKEN", workerToken)
+
+	h := newTestHarness(t, harnessOptions{})
+	t.Setenv("GATEWAY_MCP_BASE_URL", h.URL)
+	startMockWorkerContainer(t, h, workerToken, "opencode-1", "opencode")
+
+	// Publish opencode-1-claude-sonnet like in KB ("Шлюз / opencode-1-claude-sonnet").
+	pubResp := doAdminRequest(t, http.MethodPost, h.URL+"/admin/api/providers/opencode-1/publish", "admin-secret", nil, false, map[string]any{
+		"items": []map[string]any{
+			{
+				"id":             "opencode-1-claude-sonnet",
+				"provider_model": "anthropic/claude-sonnet-4-5",
+				"display_name":   "Claude Sonnet via OpenCode",
+			},
+		},
+	})
+	_ = pubResp.Body.Close()
+	if pubResp.StatusCode != http.StatusCreated {
+		t.Fatalf("publish opencode-1-claude-sonnet failed: %d", pubResp.StatusCode)
+	}
+
+	// 1. KB fetch-models: context_length must not fall back to 8192.
+	mStatus, mBody := doJSONReq(t, http.MethodGet, h.URL+"/v1/models", "alice-secret", nil)
+	if mStatus != http.StatusOK {
+		t.Fatalf("GET /v1/models failed: %d %s", mStatus, mBody)
+	}
+	var modelsResp struct {
+		Data []struct {
+			ID            string `json:"id"`
+			ContextLength int    `json:"context_length"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(mBody, &modelsResp); err != nil {
+		t.Fatalf("decode /v1/models: %v", err)
+	}
+	foundCtx := 0
+	for _, m := range modelsResp.Data {
+		if m.ID == "opencode-1-claude-sonnet" {
+			foundCtx = m.ContextLength
+			break
+		}
+	}
+	if foundCtx < 128000 {
+		t.Fatalf("expected context_length >= 128000 for opencode-1-claude-sonnet, got %d", foundCtx)
+	}
+
+	// 2. KB connection probe (ProviderController::test): max_completion_tokens + temperature.
+	probeStatus, probeBody := doJSONReq(t, http.MethodPost, h.URL+"/v1/chat/completions", "alice-secret", map[string]any{
+		"model":                 "opencode-1-claude-sonnet",
+		"messages":              []map[string]any{{"role": "user", "content": "Ответь одним словом: ок"}},
+		"max_completion_tokens": 50,
+		"temperature":           0.0,
+	})
+	if probeStatus != http.StatusOK {
+		t.Fatalf("KB connection probe via opencode failed: %d %s", probeStatus, probeBody)
+	}
+	var probeParsed struct {
+		Choices []struct {
+			Message struct {
+				Content *string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(probeBody, &probeParsed); err != nil || len(probeParsed.Choices) != 1 || probeParsed.Choices[0].Message.Content == nil || *probeParsed.Choices[0].Message.Content == "" {
+		t.Fatalf("expected non-empty string content from opencode probe (KB extract_content), got: %s", probeBody)
+	}
+	if !strings.Contains(*probeParsed.Choices[0].Message.Content, "provider=opencode") {
+		t.Fatalf("expected opencode mock answer, got: %s", probeBody)
+	}
+
+	// 2b. Streaming probe: SSE deltas + [DONE], usage when requested.
+	streamStatus, streamBody := doJSONReq(t, http.MethodPost, h.URL+"/v1/chat/completions", "alice-secret", map[string]any{
+		"model":                 "opencode-1-claude-sonnet",
+		"messages":              []map[string]any{{"role": "user", "content": "Привет"}},
+		"stream":                true,
+		"stream_options":        map[string]any{"include_usage": true},
+		"max_completion_tokens": 1024,
+	})
+	if streamStatus != http.StatusOK {
+		t.Fatalf("KB streaming probe via opencode failed: %d %s", streamStatus, streamBody)
+	}
+	if !strings.Contains(string(streamBody), "provider=opencode") || !strings.Contains(string(streamBody), "[DONE]") {
+		t.Fatalf("expected opencode text delta + [DONE] in SSE, got: %s", streamBody)
+	}
+
+	kbTools := []map[string]any{
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "read_file",
+				"description": "Read a file from the KB task worktree",
+				"parameters": map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"path": map[string]any{"type": "string"}},
+					"required":   []string{"path"},
+				},
+			},
+		},
+	}
+
+	// 3. KB TaskAgent Round 1: client tool must be captured via gateway MCP
+	// (the mock opencode reads the MCP endpoint from OPENCODE_CONFIG_CONTENT).
+	r1Status, r1Body := doJSONReq(t, http.MethodPost, h.URL+"/v1/chat/completions", "alice-secret", map[string]any{
+		"model": "opencode-1-claude-sonnet",
+		"messages": []map[string]any{
+			{"role": "system", "content": "Ты — инженер КБ. Изучи код через инструменты."},
+			{"role": "user", "content": "Принимать команду IndexDocumentText. TRIGGER_MCP_CLIENT_TOOL"},
+		},
+		"tools":                 kbTools,
+		"parallel_tool_calls":   false,
+		"max_completion_tokens": 16384,
+		"temperature":           0.2,
+		"prompt_cache_key":      "run-342",
+	})
+	if r1Status != http.StatusOK {
+		t.Fatalf("KB TaskAgent Round 1 via opencode failed: %d %s", r1Status, r1Body)
+	}
+	var r1Parsed struct {
+		Choices []struct {
+			FinishReason string `json:"finish_reason"`
+			Message      struct {
+				Content   *string `json:"content"`
+				ToolCalls []struct {
+					ID       string `json:"id"`
+					Type     string `json:"type"`
+					Function struct {
+						Name      string `json:"name"`
+						Arguments string `json:"arguments"`
+					} `json:"function"`
+				} `json:"tool_calls"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(r1Body, &r1Parsed); err != nil {
+		t.Fatalf("decode Round 1 response: %v (%s)", err, r1Body)
+	}
+	if len(r1Parsed.Choices) != 1 || r1Parsed.Choices[0].FinishReason != "tool_calls" || len(r1Parsed.Choices[0].Message.ToolCalls) != 1 {
+		t.Fatalf("expected finish_reason=tool_calls from opencode-1 MCP bridge, got: %s", r1Body)
+	}
+	tc := r1Parsed.Choices[0].Message.ToolCalls[0]
+	if tc.Function.Name != "read_file" || !strings.Contains(tc.Function.Arguments, "IndexDocumentText.php") {
+		t.Fatalf("unexpected captured tool call: %+v", tc)
+	}
+
+	// 4. Round 2: assistant content=null + tool_calls, tool result message (tool_name).
+	// KB TaskAgent is stateless (no previous_response_id): each round re-sends the full
+	// history in prompt.md, so no --session resume is expected here (resume is exercised
+	// via previous_response_id flows); the worker must still run in read-only plan agent.
+	r2Status, r2Body := doJSONReq(t, http.MethodPost, h.URL+"/v1/chat/completions", "alice-secret", map[string]any{
+		"model": "opencode-1-claude-sonnet",
+		"messages": []map[string]any{
+			{"role": "system", "content": "Ты — инженер КБ. Изучи код через инструменты."},
+			{"role": "user", "content": "Принимать команду IndexDocumentText. TRIGGER_MCP_CLIENT_TOOL"},
+			{
+				"role":    "assistant",
+				"content": nil,
+				"tool_calls": []map[string]any{
+					{
+						"id":   tc.ID,
+						"type": "function",
+						"function": map[string]any{
+							"name":      tc.Function.Name,
+							"arguments": tc.Function.Arguments,
+						},
+					},
+				},
+			},
+			{
+				"role":         "tool",
+				"tool_call_id": tc.ID,
+				"tool_name":    "read_file",
+				"content":      "<?php final class IndexDocumentText {}",
+			},
+		},
+		"tools":                 kbTools,
+		"parallel_tool_calls":   false,
+		"max_completion_tokens": 16384,
+		"temperature":           0.2,
+		"prompt_cache_key":      "run-342",
+	})
+	if r2Status != http.StatusOK {
+		t.Fatalf("KB TaskAgent Round 2 via opencode failed: %d %s", r2Status, r2Body)
+	}
+	if !strings.Contains(string(r2Body), "--agent plan") || strings.Contains(string(r2Body), "--session ") {
+		t.Fatalf("expected fresh --agent plan stateless round on opencode round 2, got: %s", r2Body)
+	}
+	if strings.Contains(string(r2Body), "## SYSTEM") {
+		t.Fatalf("expected system message not duplicated inside prompt.md, got: %s", r2Body)
+	}
+
+	// 5. JSON mode probe (KB json_object): pipeline appends the JSON rule to
+	// instructions for non-native providers; opencode passes it via instructions file.
+	jsonStatus, jsonBody := doJSONReq(t, http.MethodPost, h.URL+"/v1/chat/completions", "alice-secret", map[string]any{
+		"model":           "opencode-1-claude-sonnet",
+		"messages":        []map[string]any{{"role": "user", "content": "Верни JSON со статусом"}},
+		"response_format": map[string]any{"type": "json_object"},
+	})
+	if jsonStatus != http.StatusOK {
+		t.Fatalf("KB JSON-mode probe via opencode failed: %d %s", jsonStatus, jsonBody)
+	}
+
+	// 6. KB Responses API fallback with instructions + max_output_tokens.
+	respStatus, respBody := doJSONReq(t, http.MethodPost, h.URL+"/v1/responses", "alice-secret", map[string]any{
+		"model":        "opencode-1-claude-sonnet",
+		"instructions": "Отвечай кратко.",
+		"input": []map[string]any{
+			{"role": "user", "content": "Проверка Responses API из КБ"},
+		},
+		"max_output_tokens": 1024,
+		"temperature":       0.2,
+		"prompt_cache_key":  "conv-99",
+	})
+	if respStatus != http.StatusOK {
+		t.Fatalf("KB /v1/responses via opencode failed: %d %s", respStatus, respBody)
+	}
+
+	// 7. previous_response_id continuation must resume the provider session
+	// on the same worker (--session ses_kb_1).
+	var respParsed struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(respBody, &respParsed); err != nil || respParsed.ID == "" {
+		t.Fatalf("decode /v1/responses continuation id: %v (%s)", err, respBody)
+	}
+	contStatus, contBody := doJSONReq(t, http.MethodPost, h.URL+"/v1/responses", "alice-secret", map[string]any{
+		"model":                "opencode-1-claude-sonnet",
+		"previous_response_id": respParsed.ID,
+		"input": []map[string]any{
+			{"role": "user", "content": "Продолжай"},
+		},
+		"max_output_tokens": 1024,
+		"prompt_cache_key":  "conv-99",
+	})
+	if contStatus != http.StatusOK {
+		t.Fatalf("KB /v1/responses continuation via opencode failed: %d %s", contStatus, contBody)
+	}
+	if !strings.Contains(string(contBody), "--session ses_kb_1") {
+		t.Fatalf("expected --session resume via previous_response_id, got: %s", contBody)
+	}
+}
+
 // TestKB_StreamingUsageReasoningAndNativeMultiTurnOpenAICompat verifies KB's streaming chat flow
 // (stream_options.include_usage=true, reasoning_content round-trip, native multi-turn messages,
 // and forwarded generation parameters) when the gateway proxies an OpenAI-compatible model (e.g. DeepSeek / Qwen).

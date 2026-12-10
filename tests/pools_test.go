@@ -17,6 +17,7 @@ import (
 	"cli-ai-gateway/internal/executor/claude"
 	"cli-ai-gateway/internal/executor/codex"
 	"cli-ai-gateway/internal/executor/gemini"
+	"cli-ai-gateway/internal/executor/opencode"
 	"cli-ai-gateway/internal/process"
 	"cli-ai-gateway/internal/worker"
 )
@@ -39,6 +40,7 @@ func startMockWorkerContainer(t *testing.T, h *testHarness, workerToken, id, pro
 		"codex":       "mock-codex",
 		"claude":      "mock-claude",
 		"gemini":      "mock-gemini",
+		"opencode":    "mock-opencode",
 	}[provider]
 	if binName == "" {
 		t.Fatalf("unsupported mock worker provider %q", provider)
@@ -79,6 +81,8 @@ func startMockWorkerContainer(t *testing.T, h *testHarness, workerToken, id, pro
 		execAdapter = claude.New(cfg, procMgr)
 	case "gemini":
 		execAdapter = gemini.New(cfg, procMgr)
+	case "opencode":
+		execAdapter = opencode.New(cfg, procMgr)
 	}
 
 	wSrv, err := worker.NewServer(worker.ServerConfig{
@@ -258,9 +262,9 @@ func TestPools_HiddenProvidersDiscoveryAndStandalonePublish(t *testing.T) {
 	pubResp := doAdminRequest(t, http.MethodPost, h.URL+"/admin/api/providers/agy-1/publish", "admin-secret", nil, false, map[string]any{
 		"items": []map[string]any{
 			{
-				"id":            "agy-gemini-2.5-pro",
+				"id":             "agy-gemini-2.5-pro",
 				"provider_model": "gemini-2.5-pro",
-				"display_name":  "AGY Gemini 2.5 Pro",
+				"display_name":   "AGY Gemini 2.5 Pro",
 			},
 		},
 	})
