@@ -257,7 +257,7 @@ func inferContextLength(provider, providerModel, modelID string) int {
 		strings.Contains(combined, "mistral"),
 		strings.Contains(combined, "gpt-oss"):
 		return 131072
-	case provider == "antigravity" || provider == "claude" || provider == "codex" || provider == "gemini":
+	case provider == "antigravity" || provider == "claude" || provider == "codex" || provider == "gemini" || provider == "opencode":
 		return 200000
 	case provider == "openai_compatible":
 		return 131072

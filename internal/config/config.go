@@ -452,7 +452,7 @@ func (c *Config) Validate() error {
 			seenModels[m.ID] = struct{}{}
 		}
 		switch m.Provider {
-		case "codex", "antigravity", "gemini", "claude", "mock":
+		case "codex", "antigravity", "gemini", "claude", "opencode", "mock":
 			hasWorker := strings.TrimSpace(m.WorkerURL) != ""
 			hasExec := strings.TrimSpace(m.Executable) != ""
 			if !hasWorker && !hasExec {

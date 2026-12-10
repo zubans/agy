@@ -78,6 +78,15 @@ models:
     fs_access: workspace-read
     allow_commands: false
 
+  - id: opencode
+    provider: opencode
+    executable: /usr/local/bin/opencode
+    model: anthropic/claude-sonnet-4-5
+    timeout_seconds: 600
+    fs_access: workspace-read
+    allow_commands: false
+    enabled: false
+
   - id: local-qwen
     provider: ollama
     base_url: http://127.0.0.1:11434

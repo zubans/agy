@@ -38,6 +38,8 @@ func TestMain(m *testing.M) {
 		runMockGemini()
 	case "mock-agy":
 		runMockAgy()
+	case "mock-opencode":
+		runMockOpencodeKB()
 	default:
 		os.Exit(m.Run())
 	}
@@ -408,6 +410,75 @@ func runMockAgy() {
 		},
 	})
 	fmt.Println(string(res))
+	os.Exit(0)
+}
+
+// runMockOpencodeKB mimics `opencode run --format json` (opencode-ai 1.3.10)
+// for the KB compatibility flow: emits step/text/step_finish envelopes and,
+// on TRIGGER_MCP_CLIENT_TOOL, calls the gateway MCP client tool using the
+// remote MCP URL/token from OPENCODE_CONFIG_CONTENT.
+func runMockOpencodeKB() {
+	if len(os.Args) > 1 && os.Args[1] == "models" {
+		fmt.Println("anthropic/claude-sonnet-4-5")
+		fmt.Println("openai/gpt-5-codex")
+		fmt.Println("ollama/qwen3:8b")
+		os.Exit(0)
+	}
+	maybeMockQuotaFail(os.Args[1:])
+	stdinBytes, _ := io.ReadAll(os.Stdin)
+	stdin := string(stdinBytes)
+	workDir, _ := os.Getwd()
+	promptMD, contextMD, _ := readInputFiles(workDir)
+	joinedArgs := strings.Join(os.Args[1:], " ")
+	configContent := os.Getenv("OPENCODE_CONFIG_CONTENT")
+
+	if strings.Contains(promptMD, "TRIGGER_MCP_CLIENT_TOOL") && !strings.Contains(promptMD, "tool_call_id=") {
+		var cfgDoc struct {
+			MCP map[string]struct {
+				URL     string            `json:"url"`
+				Headers map[string]string `json:"headers"`
+			} `json:"mcp"`
+		}
+		if json.Unmarshal([]byte(configContent), &cfgDoc) == nil {
+			if gw, ok := cfgDoc.MCP["gateway"]; ok && gw.URL != "" {
+				rpcBody := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"src/Command/IndexDocumentText.php"}}}`
+				req, reqErr := http.NewRequest(http.MethodPost, gw.URL, strings.NewReader(rpcBody))
+				if reqErr == nil {
+					req.Header.Set("Content-Type", "application/json")
+					for hk, hv := range gw.Headers {
+						req.Header.Set(hk, hv)
+					}
+					if resp, doErr := http.DefaultClient.Do(req); doErr == nil {
+						_, _ = io.ReadAll(resp.Body)
+						_ = resp.Body.Close()
+						time.Sleep(80 * time.Millisecond)
+					}
+				}
+			}
+		}
+	}
+
+	answer := fmt.Sprintf(
+		"provider=opencode has_context=%v context_len=%d prompt_md=[%s] args=[%s] stdin=[%s] cfg_has_mcp=%v",
+		contextMD != "",
+		len(contextMD),
+		summarizeTextMarkers(promptMD),
+		joinedArgs,
+		strings.ReplaceAll(strings.TrimSpace(stdin), "\n", "|"),
+		strings.Contains(configContent, `"gateway"`),
+	)
+	evt := func(typ string, part map[string]any) {
+		out, _ := json.Marshal(map[string]any{
+			"type":      typ,
+			"timestamp": 1735689600000,
+			"sessionID": "ses_kb_1",
+			"part":      part,
+		})
+		fmt.Println(string(out))
+	}
+	evt("step_start", map[string]any{"id": "p1", "sessionID": "ses_kb_1", "messageID": "msg_1", "type": "step-start"})
+	evt("text", map[string]any{"id": "p2", "sessionID": "ses_kb_1", "messageID": "msg_1", "type": "text", "text": answer})
+	evt("step_finish", map[string]any{"id": "p3", "sessionID": "ses_kb_1", "messageID": "msg_1", "type": "step-finish", "reason": "stop", "cost": 0.01, "tokens": map[string]any{"input": 11, "output": 6, "reasoning": 0, "cache": map[string]any{"read": 2, "write": 0}}})
 	os.Exit(0)
 }
 

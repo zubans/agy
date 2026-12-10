@@ -44,8 +44,9 @@ normalize_type() {
     codex) echo "codex" ;;
     claude) echo "claude" ;;
     gemini) echo "gemini" ;;
+    opencode) echo "opencode" ;;
     *)
-      echo "Unsupported agent type '${1:-}'. Expected: claude | codex | gemini | agy" >&2
+      echo "Unsupported agent type '${1:-}'. Expected: claude | codex | gemini | agy | opencode" >&2
       return 1
       ;;
   esac
@@ -221,27 +222,31 @@ cmd_init() {
   local req_codex="${CODEX_COUNT:-}"
   local req_gemini="${GEMINI_COUNT:-}"
   local req_agy="${AGY_COUNT:-}"
+  local req_opencode="${OPENCODE_COUNT:-}"
   load_env
   local claude_cnt="${req_claude:-${CLAUDE_COUNT:-1}}"
   local codex_cnt="${req_codex:-${CODEX_COUNT:-1}}"
   local gemini_cnt="${req_gemini:-${GEMINI_COUNT:-1}}"
   local agy_cnt="${req_agy:-${AGY_COUNT:-3}}"
+  local opencode_cnt="${req_opencode:-${OPENCODE_COUNT:-0}}"
 
   validate_uint "$claude_cnt" "CLAUDE_COUNT"
   validate_uint "$codex_cnt" "CODEX_COUNT"
   validate_uint "$gemini_cnt" "GEMINI_COUNT"
   validate_uint "$agy_cnt" "AGY_COUNT"
+  validate_uint "$opencode_cnt" "OPENCODE_COUNT"
 
   if [ ! -f "$MANIFEST_FILE" ]; then
     {
-      echo "# Active CLI worker containers (<name> <claude|codex|gemini|agy>)"
+      echo "# Active CLI worker containers (<name> <claude|codex|gemini|agy|opencode>)"
       local i
       for ((i = 1; i <= claude_cnt; i++)); do echo "claude-$i claude"; done
       for ((i = 1; i <= codex_cnt; i++)); do echo "codex-$i codex"; done
       for ((i = 1; i <= gemini_cnt; i++)); do echo "gemini-$i gemini"; done
       for ((i = 1; i <= agy_cnt; i++)); do echo "agy-$i agy"; done
+      for ((i = 1; i <= opencode_cnt; i++)); do echo "opencode-$i opencode"; done
     } > "$MANIFEST_FILE"
-    echo "Initialized $MANIFEST_FILE (claude=$claude_cnt, codex=$codex_cnt, gemini=$gemini_cnt, agy=$agy_cnt)"
+    echo "Initialized $MANIFEST_FILE (claude=$claude_cnt, codex=$codex_cnt, gemini=$gemini_cnt, agy=$agy_cnt, opencode=$opencode_cnt)"
   fi
 
   render_files
@@ -284,7 +289,7 @@ cmd_add() {
   load_env
   local raw_type="${TYPE:-${1:-}}"
   if [ -z "$raw_type" ]; then
-    echo "Usage: make agent-add TYPE=agy|codex|claude|gemini [NAME=...] [SLOT=...] [COUNT=1]" >&2
+    echo "Usage: make agent-add TYPE=agy|codex|claude|gemini|opencode [NAME=...] [SLOT=...] [COUNT=1]" >&2
     exit 1
   fi
   local wtype
@@ -402,7 +407,7 @@ cmd_login() {
 
   if [ -z "$name" ]; then
     if [ -z "$wtype" ]; then
-      echo "Usage: make agent-login NAME=<container>  OR  make <claude|codex|gemini|agy>-login [ACCOUNT=1]" >&2
+      echo "Usage: make agent-login NAME=<container>  OR  make <claude|codex|gemini|agy|opencode>-login [ACCOUNT=1]" >&2
       exit 1
     fi
     name="${wtype}-${account}"
@@ -417,6 +422,7 @@ cmd_login() {
       codex|codex-*) wtype="codex" ;;
       gemini|gemini-*) wtype="gemini" ;;
       agy|agy-*|antigravity-*) wtype="agy" ;;
+      opencode|opencode-*) wtype="opencode" ;;
     esac
   fi
 
@@ -444,6 +450,9 @@ cmd_login() {
       ;;
     agy)
       compose_cmd exec -it "$name" agy
+      ;;
+    opencode)
+      compose_cmd exec -it "$name" opencode auth login
       ;;
     *)
       echo "Cannot determine CLI command for '${name}'" >&2

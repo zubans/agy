@@ -8,7 +8,7 @@ ACCOUNT ?= 1
 
 .PHONY: help init env up down restart ps logs \
         agent-ls agent-add agent-rm agent-login \
-        claude-login codex-login gemini-login agy-login \
+        claude-login codex-login gemini-login agy-login opencode-login \
         docker-build docker-up docker-down docker-restart docker-logs \
         build run local-start local-stop local-restart local-status local-logs \
         test test-verbose lint fmt clean
@@ -32,7 +32,7 @@ help: ## Show available commands
 ##@ Docker Stack (Recommended)
 init: env ## Create .env (secrets) & initial worker pool (.workers -> compose.workers.yaml)
 	@chmod +x scripts/workers.sh
-	@$(if $(CLAUDE_COUNT),CLAUDE_COUNT="$(CLAUDE_COUNT)") $(if $(CODEX_COUNT),CODEX_COUNT="$(CODEX_COUNT)") $(if $(GEMINI_COUNT),GEMINI_COUNT="$(GEMINI_COUNT)") $(if $(AGY_COUNT),AGY_COUNT="$(AGY_COUNT)") ./scripts/workers.sh init
+	@$(if $(CLAUDE_COUNT),CLAUDE_COUNT="$(CLAUDE_COUNT)") $(if $(CODEX_COUNT),CODEX_COUNT="$(CODEX_COUNT)") $(if $(GEMINI_COUNT),GEMINI_COUNT="$(GEMINI_COUNT)") $(if $(AGY_COUNT),AGY_COUNT="$(AGY_COUNT)") $(if $(OPENCODE_COUNT),OPENCODE_COUNT="$(OPENCODE_COUNT)") ./scripts/workers.sh init
 
 env:
 	@if [ -f .env ]; then \
@@ -83,7 +83,7 @@ docker-logs: logs ## Alias for logs
 agent-ls: ## List all worker containers, worker_urls, and auth volumes
 	@./scripts/workers.sh ls
 
-agent-add: ## Add isolated container(s): TYPE=agy|codex|claude|gemini [NAME=...] [SLOT=...] [COUNT=1]
+agent-add: ## Add isolated container(s): TYPE=agy|codex|claude|gemini|opencode [NAME=...] [SLOT=...] [COUNT=1]
 	@TYPE="$(TYPE)" NAME="$(NAME)" SLOT="$(SLOT)" COUNT="$(COUNT)" ./scripts/workers.sh add
 
 agent-rm: ## Remove a worker container: NAME=<container> [PURGE_VOLUME=1]
@@ -103,6 +103,9 @@ gemini-login: ## Authenticate Gemini container (ACCOUNT=1|2|... or NAME=...)
 
 agy-login: ## Authenticate Antigravity container (ACCOUNT=1|2|3|4|... or NAME=...)
 	@TYPE=agy ACCOUNT="$(ACCOUNT)" NAME="$(NAME)" ./scripts/workers.sh login
+
+opencode-login: ## Authenticate OpenCode container (ACCOUNT=1|2|... or NAME=...)
+	@TYPE=opencode ACCOUNT="$(ACCOUNT)" NAME="$(NAME)" ./scripts/workers.sh login
 
 ##@ Local Go Development & Tests
 build: ## Build Go gateway and example client binaries locally
