@@ -278,7 +278,7 @@ func (r *Registry) ApplyOverrides(ctx context.Context, db *sql.DB) error {
 					Enabled:        &en,
 					Public:         pubPtr,
 				}
-			case "codex", "antigravity", "gemini", "claude":
+			case "codex", "antigravity", "gemini", "claude", "opencode":
 				if strings.TrimSpace(it.workerURL) == "" {
 					continue
 				}
@@ -429,7 +429,7 @@ func (r *Registry) AddDynamicModel(ctx context.Context, db *sql.DB, cfg config.M
 		if cfg.Provider == "ollama" && cfg.Model == "" {
 			return ModelInfo{}, fmt.Errorf("%w: ollama model name is required", ErrInvalidModelConfig)
 		}
-	case "codex", "antigravity", "gemini", "claude":
+	case "codex", "antigravity", "gemini", "claude", "opencode":
 		cfg.BaseURL = ""
 		if err := validateHTTPURL("worker_url", cfg.WorkerURL); err != nil {
 			return ModelInfo{}, err

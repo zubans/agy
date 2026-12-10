@@ -92,6 +92,26 @@ ENV HOME=/var/lib/cli-gateway/home \
     GATEWAY_WORKER_PROVIDER=gemini \
     GATEWAY_WORKER_EXECUTABLE=gemini
 
+# OpenCode CLI worker (version pinned: the `run --format json` event shape
+# and the OPENCODE_CONFIG_CONTENT config format are version-specific).
+# Installed via the official standalone-binary installer like claude/agy:
+# the binary is self-contained and ripgrep (for the grep tool) comes from apt.
+FROM worker-base AS worker-opencode
+
+ARG OPENCODE_VERSION=1.3.10
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ripgrep \
+ && rm -rf /var/lib/apt/lists/* \
+ && HOME=/root bash -c "curl -fsSL https://opencode.ai/install | bash -s -- --version ${OPENCODE_VERSION} --no-modify-path" \
+ && install -m 755 /root/.opencode/bin/opencode /usr/local/bin/opencode \
+ && rm -rf /root/.opencode
+
+USER gateway
+ENV HOME=/var/lib/cli-gateway/home \
+    OPENCODE_DISABLE_AUTOUPDATE=1 \
+    GATEWAY_WORKER_PROVIDER=opencode \
+    GATEWAY_WORKER_EXECUTABLE=opencode
+
 # Anthropic Claude Code CLI worker
 FROM worker-base AS worker-claude
 

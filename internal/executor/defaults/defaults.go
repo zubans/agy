@@ -12,13 +12,14 @@ import (
 	"cli-ai-gateway/internal/executor/gemini"
 	"cli-ai-gateway/internal/executor/ollama"
 	"cli-ai-gateway/internal/executor/openaicompat"
+	"cli-ai-gateway/internal/executor/opencode"
 	"cli-ai-gateway/internal/process"
 	"cli-ai-gateway/internal/worker"
 )
 
 // RegisterAll registers all built-in CLI, Ollama, OpenAI-compatible, and remote-worker adapters on registry.
 func RegisterAll(registry *executor.Registry, procMgr *process.Manager) {
-	for _, provider := range []string{"codex", "antigravity", "gemini", "claude", "ollama", "openai_compatible"} {
+	for _, provider := range []string{"codex", "antigravity", "gemini", "claude", "opencode", "ollama", "openai_compatible"} {
 		p := provider
 		registry.RegisterFactory(p, func(m config.ModelConfig) (executor.Executor, error) {
 			local, err := NewLocalExecutor(m, procMgr)
@@ -44,6 +45,8 @@ func NewLocalExecutor(m config.ModelConfig, procMgr *process.Manager) (executor.
 		return gemini.New(m, procMgr), nil
 	case "claude":
 		return claude.New(m, procMgr), nil
+	case "opencode":
+		return opencode.New(m, procMgr), nil
 	case "ollama":
 		return ollama.New(m), nil
 	case "openai_compatible":

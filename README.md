@@ -1,6 +1,6 @@
 # CLI AI Gateway
 
-Unified OpenAI-compatible HTTP gateway in Go for executing prompts and large file-based tasks across any number of isolated, containerized AI CLI instances (`claude-*`, `codex-*`, `gemini-*`, `agy-*`) and remote or local `Ollama` servers.
+Unified OpenAI-compatible HTTP gateway in Go for executing prompts and large file-based tasks across any number of isolated, containerized AI CLI instances (`claude-*`, `codex-*`, `gemini-*`, `agy-*`, `opencode-*`) and remote or local `Ollama` servers.
 
 ## Architecture Overview
 
@@ -29,7 +29,7 @@ Client -> POST /v1/responses -> gateway container (7070, zero CLIs)
 - `internal/api/` — OpenAI-compatible HTTP handlers (`/v1/models`, `/v1/executors`, `/v1/files`, `/v1/responses`, `/v1/chat/completions`, `/health`, `/ready`).
 - `internal/admin/` — embedded Web Admin UI (`/admin/`, `/admin/api/*`).
 - `internal/worker/` — isolated container worker HTTP server and `RemoteExecutor` client (`GET /worker/health`, `POST /worker/execute`, `GET /livez`).
-- `internal/executor/` — `Executor` interface, `Registry`, and adapters (`codex`, `antigravity`, `gemini`, `claude`, `ollama`).
+- `internal/executor/` — `Executor` interface, `Registry`, and adapters (`codex`, `antigravity`, `gemini`, `claude`, `opencode`, `ollama`).
 - `internal/process/` — concurrency queue/leases, sanitized env builder, unbounded JSONL stream reader, process-group kill.
 - `internal/storage/` — SQLite migrations + startup recovery (`interrupted`), path-traversal/symlink-safe file storage.
 - `internal/session/` — `previous_response_id` resolution, per-session sequential locking, CLI session resume vs file-based history fallback (`context.md`).
@@ -38,7 +38,7 @@ Client -> POST /v1/responses -> gateway container (7070, zero CLIs)
 - `migrations/` — embedded SQLite migrations (`001_init.sql`, `002_admin.sql`, `003_worker.sql`).
 - `configs/` — `config.docker.yaml` (Docker Compose core gateway + remote Ollama) and `config.example.yaml` (standalone host/local binary).
 - `scripts/workers.sh` — dynamic worker pool generator & login helper (`.workers` -> `compose.workers.yaml` + `workers.models.yaml`).
-- `Dockerfile` & `compose.yaml` — multi-target builds (`gateway`, `worker-codex`, `worker-claude`, `worker-gemini`, `worker-agy`) with unprivileged UID `10001`, read-only rootfs, `cap_drop: [ALL]`, `no-new-privileges`, and isolated per-container volumes.
+- `Dockerfile` & `compose.yaml` — multi-target builds (`gateway`, `worker-codex`, `worker-claude`, `worker-gemini`, `worker-agy`, `worker-opencode`) with unprivileged UID `10001`, read-only rootfs, `cap_drop: [ALL]`, `no-new-privileges`, and isolated per-container volumes.
 - `docs/` — operations runbook ([docs/operations.md](docs/operations.md)) and OpenAI compatibility notes ([docs/openai-compatibility.md](docs/openai-compatibility.md)).
 - `tests/` — integration, admin API/UI, remote worker, security, and official OpenAI Go SDK compatibility tests.
 
@@ -89,6 +89,7 @@ make codex-login ACCOUNT=2             # Logs into codex-2
 make gemini-login ACCOUNT=1            # Logs into gemini-1
 make agy-login ACCOUNT=1               # Logs into agy-1
 make agy-login ACCOUNT=4               # Logs into agy-4
+make opencode-login ACCOUNT=1          # Logs into opencode-1 (`opencode auth login`)
 make agent-login NAME=claude-work      # Logs into any custom-named container
 ```
 

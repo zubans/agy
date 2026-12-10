@@ -21,6 +21,7 @@ import (
 	"cli-ai-gateway/internal/executor/codex"
 	"cli-ai-gateway/internal/executor/gemini"
 	"cli-ai-gateway/internal/executor/ollama"
+	"cli-ai-gateway/internal/executor/opencode"
 	"cli-ai-gateway/internal/process"
 )
 
@@ -34,6 +35,8 @@ func TestMain(m *testing.M) {
 		runMockGemini()
 	case "mock-claude":
 		runMockClaude()
+	case "mock-opencode":
+		runMockOpencode()
 	default:
 		os.Exit(m.Run())
 	}
@@ -162,6 +165,47 @@ func runMockClaude() {
 		},
 	})
 	fmt.Println(string(res))
+	os.Exit(0)
+}
+
+// runMockOpencode mimics `opencode run --format json` (opencode-ai 1.3.10):
+// envelopes {type,timestamp,sessionID,part} are emitted per completed part.
+func runMockOpencode() {
+	if len(os.Args) > 1 && os.Args[1] == "models" {
+		fmt.Println("anthropic/claude-sonnet-4-5")
+		fmt.Println("openai/gpt-5-codex")
+		fmt.Println("ollama/qwen3:8b")
+		os.Exit(0)
+	}
+	stdinBytes, _ := io.ReadAll(os.Stdin)
+	stdin := string(stdinBytes)
+	joinedArgs := strings.Join(os.Args[1:], " ")
+
+	evt := func(typ string, part any) {
+		out, _ := json.Marshal(map[string]any{
+			"type":      typ,
+			"timestamp": 1735689600000,
+			"sessionID": "ses_mock_42",
+			"part":      part,
+		})
+		fmt.Println(string(out))
+	}
+
+	if strings.Contains(stdin, "TRIGGER_RATE_LIMIT") {
+		fmt.Println(`{"type":"error","timestamp":1735689600000,"sessionID":"ses_mock_42","error":{"name":"APIError","data":{"message":"rate limit 429 exceeded"}}}`)
+		os.Exit(1)
+	}
+
+	evt("step_start", map[string]any{"id": "p1", "sessionID": "ses_mock_42", "messageID": "msg_1", "type": "step-start"})
+	evt("text", map[string]any{"id": "p2", "sessionID": "ses_mock_42", "messageID": "msg_1", "type": "text", "text": "Working on it.\n"})
+	evt("step_finish", map[string]any{"id": "p3", "sessionID": "ses_mock_42", "messageID": "msg_1", "type": "step-finish", "reason": "tool-calls", "cost": 0.01, "tokens": map[string]any{"input": 10, "output": 3, "reasoning": 1, "cache": map[string]any{"read": 2, "write": 1}}})
+	evt("step_start", map[string]any{"id": "p4", "sessionID": "ses_mock_42", "messageID": "msg_2", "type": "step-start"})
+	evt("reasoning", map[string]any{"id": "p5", "sessionID": "ses_mock_42", "messageID": "msg_2", "type": "reasoning", "text": "final reasoning"})
+	finalText := fmt.Sprintf("opencode-final args=[%s] stdin_has_prompt=%v cfg=%s", joinedArgs, strings.Contains(stdin, "prompt.md"), os.Getenv("OPENCODE_CONFIG_CONTENT"))
+	evt("text", map[string]any{"id": "p6", "sessionID": "ses_mock_42", "messageID": "msg_2", "type": "text", "text": finalText})
+	// Duplicate completion update for the same part must not re-stream.
+	evt("text", map[string]any{"id": "p6", "sessionID": "ses_mock_42", "messageID": "msg_2", "type": "text", "text": finalText})
+	evt("step_finish", map[string]any{"id": "p7", "sessionID": "ses_mock_42", "messageID": "msg_2", "type": "step-finish", "reason": "stop", "cost": 0.02, "tokens": map[string]any{"input": 20, "output": 7, "reasoning": 2, "cache": map[string]any{"read": 5, "write": 0}}})
 	os.Exit(0)
 }
 
@@ -335,6 +379,115 @@ func TestAntigravityGeminiClaudeAdapters(t *testing.T) {
 	}
 	if !strings.Contains(resCl.Answer, "--system-prompt-file") || !strings.Contains(resCl.Answer, "--session-id") {
 		t.Fatalf("unexpected claude args: %q", resCl.Answer)
+	}
+}
+
+func TestOpencodeAdapter(t *testing.T) {
+	mgr := process.NewManager(process.Limits{})
+	exe := opencode.New(config.ModelConfig{
+		ID:            "opencode",
+		Provider:      "opencode",
+		Executable:    linkMock(t, "mock-opencode"),
+		Model:         "anthropic/claude-sonnet-4-5",
+		FSAccess:      "workspace-read",
+		AllowCommands: false,
+	}, mgr)
+
+	if exe.Name() != "opencode" || !exe.Capabilities().SessionResume || !exe.Capabilities().Streaming {
+		t.Fatalf("unexpected opencode capabilities: %+v", exe.Capabilities())
+	}
+
+	var events []executor.Event
+	res, err := exe.Execute(context.Background(), executor.ExecuteRequest{
+		RunID:        "run_oc_1",
+		WorkDir:      t.TempDir(),
+		Instructions: "Be concise.",
+		Prompt:       "hello opencode",
+		Files: []executor.ExecuteFile{
+			{ID: "f1", Name: "prompt.md", RelativePath: "./input/prompt.md"},
+		},
+		Session: executor.SessionContext{GatewaySessionID: "sess_1"},
+	}, func(ev executor.Event) error {
+		events = append(events, ev)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("opencode Execute failed: %v", err)
+	}
+	if res.ProviderSessionID != "ses_mock_42" {
+		t.Fatalf("unexpected session ID: %q", res.ProviderSessionID)
+	}
+	// Usage sums both step_finish parts; input includes cache read+write.
+	if res.Usage.InputTokens != 38 || res.Usage.OutputTokens != 10 || res.Usage.TotalTokens != 48 {
+		t.Fatalf("unexpected usage: %+v", res.Usage)
+	}
+	// Answer is the final assistant message only (intermediate "Working on it." excluded).
+	if !strings.HasPrefix(res.Answer, "opencode-final") || strings.Contains(res.Answer, "Working on it.") {
+		t.Fatalf("expected final-message answer, got %q", res.Answer)
+	}
+	if !strings.Contains(res.Answer, "run --format json") || !strings.Contains(res.Answer, "--agent plan") || !strings.Contains(res.Answer, "--model anthropic/claude-sonnet-4-5") || !strings.Contains(res.Answer, "--thinking") {
+		t.Fatalf("expected run flags in mock echo, got %q", res.Answer)
+	}
+	if !strings.Contains(res.Answer, "stdin_has_prompt=true") {
+		t.Fatalf("expected prompt.md instruction via stdin, got %q", res.Answer)
+	}
+	// Read-only gateway policy must reach the CLI as deny rules.
+	if !strings.Contains(res.Answer, `"bash":"deny"`) || !strings.Contains(res.Answer, `"edit":"deny"`) {
+		t.Fatalf("expected deny permissions in OPENCODE_CONFIG_CONTENT, got %q", res.Answer)
+	}
+	if res.Reasoning != "final reasoning" {
+		t.Fatalf("unexpected reasoning: %q", res.Reasoning)
+	}
+	if len(events) == 0 || events[0].Type != executor.EventStarted {
+		t.Fatalf("expected started event first, got %v", events)
+	}
+	var streamed strings.Builder
+	for _, ev := range events {
+		if ev.Type == executor.EventTextDelta {
+			streamed.WriteString(ev.Text)
+		}
+	}
+	if strings.Count(streamed.String(), "opencode-final") != 1 {
+		t.Fatalf("duplicate text part must stream once, streamed=%q", streamed.String())
+	}
+
+	// Resume passes --session with the provider session ID.
+	res2, err := exe.Execute(context.Background(), executor.ExecuteRequest{
+		WorkDir: t.TempDir(),
+		Prompt:  "follow up",
+		Session: executor.SessionContext{
+			GatewaySessionID:  "sess_1",
+			ProviderSessionID: "ses_mock_42",
+			IsResume:          true,
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("opencode resume Execute failed: %v", err)
+	}
+	if !strings.Contains(res2.Answer, "--session ses_mock_42") {
+		t.Fatalf("expected --session resume flag, got %q", res2.Answer)
+	}
+
+	// Rate limit error classification from the JSON error event.
+	_, err = exe.Execute(context.Background(), executor.ExecuteRequest{
+		WorkDir: t.TempDir(),
+		Prompt:  "TRIGGER_RATE_LIMIT",
+	}, nil)
+	var execErr *executor.ExecError
+	if !errors.As(err, &execErr) || execErr.Kind != executor.ErrRateLimit {
+		t.Fatalf("expected ErrRateLimit, got %v", err)
+	}
+
+	// Model discovery via `opencode models`.
+	models, source, err := exe.ListModels(context.Background())
+	if err != nil {
+		t.Fatalf("opencode ListModels failed: %v", err)
+	}
+	if source != "opencode_models" || len(models) != 3 {
+		t.Fatalf("unexpected models source=%q list=%+v", source, models)
+	}
+	if models[0].ID != "anthropic/claude-sonnet-4-5" || !models[0].Default {
+		t.Fatalf("expected configured model first/default, got %+v", models[0])
 	}
 }
 

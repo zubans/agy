@@ -1100,7 +1100,7 @@ Gemini CLI:
     quickBar.appendChild(mk("div", { style: "font-size:12px;color:var(--muted);margin-bottom:6px;" }, "Быстро подставить пул однотипных провайдеров (например, все 3× agy):"));
     const qRow = mk("div", { class: "row" });
     const qType = mk("select");
-    for (const [val, lbl] of [["antigravity", "Все agy-*"], ["codex", "Все codex-*"], ["claude", "Все claude-*"], ["gemini", "Все gemini-*"], ["ollama", "Все ollama"], ["openai_compatible", "Все openai_compatible"]]) {
+    for (const [val, lbl] of [["antigravity", "Все agy-*"], ["codex", "Все codex-*"], ["claude", "Все claude-*"], ["gemini", "Все gemini-*"], ["opencode", "Все opencode-*"], ["ollama", "Все ollama"], ["openai_compatible", "Все openai_compatible"]]) {
       qType.appendChild(mk("option", { value: val }, lbl));
     }
     const qModel = mk("input", { type: "text", placeholder: "Модель провайдера (опц., напр. gemini-2.5-pro)", style: "flex:1;min-width:190px;" });
@@ -1581,7 +1581,8 @@ Gemini CLI:
       ["antigravity", "antigravity (Docker worker agy)"],
       ["claude", "claude (Docker worker claude)"],
       ["codex", "codex (Docker worker codex)"],
-      ["gemini", "gemini (Docker worker gemini)"]
+      ["gemini", "gemini (Docker worker gemini)"],
+      ["opencode", "opencode (Docker worker opencode)"]
     ]) {
       fProvider.appendChild(mk("option", { value: val }, label));
     }
