@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
 
-DC := docker compose -f compose.yaml $(if $(wildcard compose.workers.yaml),-f compose.workers.yaml)
+DC := docker compose -f compose.yaml $(if $(wildcard compose.workers.yaml),-f compose.workers.yaml) $(if $(wildcard compose.lan.yaml),-f compose.lan.yaml)
 BINARY := bin/cli-ai-gateway
 CLIENT_BINARY := bin/cli-ai-client
 SERVICE ?= gateway

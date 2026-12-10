@@ -1,0 +1,28 @@
+services:
+  gateway:
+    networks:
+      default: {}
+      sync_lan_net:
+        ipv4_address: 172.29.46.10
+  lan-route:
+    image: alpine:3.20
+    restart: unless-stopped
+    network_mode: "service:gateway"
+    depends_on:
+      - gateway
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_ADMIN
+    command:
+      - /bin/sh
+      - -c
+      - |
+        while true; do
+          ip route replace 192.168.1.0/24 via 172.29.46.2 2>/dev/null || true
+          sleep 30
+        done
+
+networks:
+  sync_lan_net:
+    external: true
