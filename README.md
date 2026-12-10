@@ -11,11 +11,12 @@ Client -> POST /v1/responses -> gateway container (7070, zero CLIs)
                                    |-- http://codex-1:9090  -> codex-1 container  (codex + volume codex_1_home)
                                    |-- http://codex-2:9090  -> codex-2 container  (codex + volume codex_2_home)
                                    |-- http://agy-1:9090    -> agy-1 container    (agy + volume agy_1_home)
-                                   |-- ... (agy-N, codex-N, claude-N, gemini-N via `make agent-add`)
+                                   |-- http://opencode-1:9090 -> opencode-1 container (opencode + volume opencode_1_home)
+                                   |-- ... (agy-N, codex-N, claude-N, gemini-N, opencode-N via `make agent-add`)
                                    `-- http://<host>:11434  -> remote / local Ollama API
 ```
 
-- **Zero host CLI dependencies**: Every CLI client is installed inside its own Docker image (`worker-claude`, `worker-codex`, `worker-gemini`, `worker-agy`). Every account or variant runs in its own container with its own dedicated Docker volume — whether you run 1 Claude or 4, 2 Codexes or 10 Antigravity accounts — with zero `docker.sock` mount.
+- **Zero host CLI dependencies**: Every CLI client is installed inside its own Docker image (`worker-claude`, `worker-codex`, `worker-gemini`, `worker-agy`, `worker-opencode`). Every account or variant runs in its own container with its own dedicated Docker volume — whether you run 1 Claude or 4, 2 Codexes or 10 Antigravity accounts — with zero `docker.sock` mount.
 - **Dynamic N-worker pool (`scripts/workers.sh` + `Makefile`)**: Declare initial counts during `make init` (`CLAUDE_COUNT=2 CODEX_COUNT=3 AGY_COUNT=5 make init`), or add/remove containers on the fly with `make agent-add` / `make agent-rm`. Adding a container generates `compose.workers.yaml` and `workers.models.yaml` (loaded via `GATEWAY_WORKERS_CONFIG`) and registers the new worker live in running `gateway` with zero downtime.
 - **Stateless worker HTTP protocol (`internal/worker`)**: `gateway` streams workspace input files and instructions over `POST /worker/execute` (`multipart/form-data` + `application/x-ndjson`) protected by `GATEWAY_WORKER_TOKEN` Bearer auth; each worker stages into an ephemeral workspace, enforces PGID cancellation on disconnect/timeout, and cleans temp files before emitting the terminal frame.
 - **SQLite metadata store** (`modernc.org/sqlite`, WAL mode) for API keys (SHA-256 hashes), file metadata, sessions, responses, runs, and `model_overrides`.
@@ -73,6 +74,7 @@ make agent-add TYPE=agy COUNT=2            # Adds agy-4, agy-5 (or next free num
 make agent-add TYPE=codex                    # Adds codex-2
 make agent-add TYPE=claude                   # Adds claude-2
 make agent-add TYPE=claude NAME=claude-work  # Custom container & model ID
+make agent-add TYPE=opencode                 # Adds opencode-1
 ```
 
 New containers start immediately and register into running `gateway` live via `/admin/api/models` with zero downtime.
@@ -89,7 +91,7 @@ make codex-login ACCOUNT=2             # Logs into codex-2
 make gemini-login ACCOUNT=1            # Logs into gemini-1
 make agy-login ACCOUNT=1               # Logs into agy-1
 make agy-login ACCOUNT=4               # Logs into agy-4
-make opencode-login ACCOUNT=1          # Logs into opencode-1 (`opencode auth login`)
+make opencode-login ACCOUNT=1          # Logs into opencode-1 (`opencode auth login`, see OpenCode workers below)
 make agent-login NAME=claude-work      # Logs into any custom-named container
 ```
 
@@ -120,6 +122,23 @@ curl -s http://127.0.0.1:7070/v1/responses \
   -H "Content-Type: application/json" \
   -d '{"model":"agy-pool","input":"Hello from published model"}'
 ```
+
+## OpenCode Workers (`opencode-*`)
+
+OpenCode is supported as a fifth CLI worker type, on par with `claude-*` / `codex-*` / `gemini-*` / `agy-*`:
+
+```bash
+make agent-add TYPE=opencode        # or add to the initial pool: OPENCODE_COUNT=1 make init
+make opencode-login ACCOUNT=1       # `opencode auth login` inside opencode-1 (volume-persisted)
+```
+
+How it works:
+
+- The adapter (`internal/executor/opencode`) drives the pinned OpenCode CLI (default `OPENCODE_VERSION=1.3.10` build arg in `Dockerfile` — the `run --format json` event shape and config format are version-specific) in headless mode: `opencode run --format json --pure --thinking`, prompt via stdin, streamed JSON events normalized into gateway text/reasoning deltas, multi-step token usage, and `ses_*` session IDs for `--session` resume.
+- **Model IDs are in `provider/model` format** (e.g. `anthropic/claude-sonnet-4-5`, `openai/gpt-5-codex`, `ollama/qwen3:8b`): set them as the published model's `provider_model` in the Web Admin (Providers → Refresh models runs `opencode models` inside the worker). A bare model ID without a provider prefix falls back to the CLI's configured default model.
+- **Permissions mirror the gateway policy**: `fs_access: workspace-read` + `allow_commands: false` (the default for generated workers) runs the read-only `plan` agent with `edit`/`bash`/`task`/`webfetch`/`websearch` denied via a per-run `OPENCODE_CONFIG_CONTENT`; `workspace-write`/`allow_commands: true` runs `build` with editing allowed. System instructions are passed as an instructions file, snapshots are disabled, sharing is off.
+- Gateway MCP tools (server-side tools and KB TaskAgent client tools such as `read_file`) are injected as a remote `gateway` MCP server in the same per-run config — verified end-to-end against both the mock KB flow (`tests/kb_compat_test.go`) and the real binary connecting to the gateway MCP server.
+- One OpenCode worker can front any provider configured in its volume (`opencode auth login` per provider, or provider API keys via the model `env` config), and is therefore a natural fit for subscription logins and OpenCode-specific agents/MCP/plugins.
 
 ## Web Admin Console (`/admin/`)
 

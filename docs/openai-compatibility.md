@@ -1,6 +1,6 @@
 # OpenAI API Compatibility
 
-CLI AI Gateway implements a focused subset of the OpenAI HTTP API tailored for executing tasks through local CLI agents (`codex`, `antigravity`, `gemini`, `claude`) and local Ollama models.
+CLI AI Gateway implements a focused subset of the OpenAI HTTP API tailored for executing tasks through local CLI agents (`codex`, `antigravity`, `gemini`, `claude`, `opencode`) and local Ollama models. The `opencode` provider runs the OpenCode CLI headlessly (`opencode run --format json`, version pinned in `Dockerfile`) inside isolated worker containers; like other CLI executors it receives JSON-mode requests as an instructions-file rule and client tools via the scoped gateway MCP server (see KB TaskAgent flow in `tests/kb_compat_test.go`).
 
 > Full compatibility with every OpenAI endpoint and parameter is intentionally **not** claimed; unsupported parameters are explicitly rejected with `400 invalid_request_error` (`code: "unsupported_parameter"`).
 
