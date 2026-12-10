@@ -195,6 +195,14 @@ func runMockOpencode() {
 		fmt.Println(`{"type":"error","timestamp":1735689600000,"sessionID":"ses_mock_42","error":{"name":"APIError","data":{"message":"rate limit 429 exceeded"}}}`)
 		os.Exit(1)
 	}
+	if strings.Contains(stdin, "TRIGGER_FREE_LIMIT") {
+		// Real opencode logs the API error to stderr (--print-logs) and then
+		// sleeps in its session retry for the retry-after header; the adapter
+		// must spot the marker on stderr and abort instead of hanging.
+		fmt.Fprintln(os.Stderr, `ERROR service=llm error={"error":{"name":"AI_APICallError","statusCode":429,"responseBody":"FreeUsageLimitError: Free usage limit reached","headers":{"retry-after":"37824"}}}`)
+		time.Sleep(10 * time.Second)
+		os.Exit(0)
+	}
 
 	evt("step_start", map[string]any{"id": "p1", "sessionID": "ses_mock_42", "messageID": "msg_1", "type": "step-start"})
 	evt("text", map[string]any{"id": "p2", "sessionID": "ses_mock_42", "messageID": "msg_1", "type": "text", "text": "Working on it.\n"})
@@ -476,6 +484,25 @@ func TestOpencodeAdapter(t *testing.T) {
 	var execErr *executor.ExecError
 	if !errors.As(err, &execErr) || execErr.Kind != executor.ErrRateLimit {
 		t.Fatalf("expected ErrRateLimit, got %v", err)
+	}
+
+	// FreeUsageLimitError on stderr (--print-logs) must abort the hanging
+	// session retry fast and classify as rate-limit with parsed cooldown.
+	freeStart := time.Now()
+	_, err = exe.Execute(context.Background(), executor.ExecuteRequest{
+		WorkDir: t.TempDir(),
+		Prompt:  "TRIGGER_FREE_LIMIT",
+	}, nil)
+	elapsed := time.Since(freeStart)
+	var freeErr *executor.ExecError
+	if !errors.As(err, &freeErr) || freeErr.Kind != executor.ErrRateLimit {
+		t.Fatalf("expected ErrRateLimit from FreeUsageLimitError, got %v", err)
+	}
+	if freeErr.RetryAfterSeconds != 37824 {
+		t.Fatalf("expected parsed retry-after cooldown 37824, got %d", freeErr.RetryAfterSeconds)
+	}
+	if elapsed > 8*time.Second {
+		t.Fatalf("free-limit run must abort early instead of hanging on retry, took %v", elapsed)
 	}
 
 	// Model discovery via `opencode models`.

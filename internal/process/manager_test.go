@@ -43,6 +43,10 @@ func TestMain(m *testing.M) {
 		fmt.Printf("STARTED child=%d\n", proc.Pid)
 		time.Sleep(30 * time.Second)
 		os.Exit(0)
+	case "mock-stderr-fatal":
+		fmt.Fprintln(os.Stderr, "FATALMARKER diagnostic line")
+		time.Sleep(30 * time.Second)
+		os.Exit(0)
 	case "mock-output-flood":
 		chunk := strings.Repeat("A", 4096)
 		for i := 0; i < 64; i++ {
@@ -242,4 +246,29 @@ func TestRunStreamLargeLinesAndProcessGroupKill(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("grandchild PID %d survived process-group SIGKILL", childPID)
+}
+
+func TestRunStreamOnStderrLineKillsProcess(t *testing.T) {
+	mgr := process.NewManager(process.Limits{})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	start := time.Now()
+	_, err := mgr.RunStream(ctx, process.RunSpec{
+		Executable: mockBinary(t, "mock-stderr-fatal"),
+		WorkDir:    t.TempDir(),
+		OnStderrLine: func(line []byte) error {
+			if strings.Contains(string(line), "FATALMARKER") {
+				return errors.New("fatal marker")
+			}
+			return nil
+		},
+	})
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatalf("expected error after stderr-fatal kill, got nil")
+	}
+	if elapsed > 15*time.Second {
+		t.Fatalf("process must be killed promptly on stderr marker, took %v", elapsed)
+	}
 }

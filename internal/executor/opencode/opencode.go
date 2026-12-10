@@ -3,11 +3,13 @@ package opencode
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"cli-ai-gateway/internal/config"
@@ -30,6 +32,10 @@ import (
 //   - Permission prompts in `run` mode are auto-rejected by the CLI, so the
 //     gateway policy (fs_access / allow_commands) is enforced up-front via a
 //     per-run OPENCODE_CONFIG_CONTENT permission ruleset instead.
+//   - Session-level retries sleep for the provider retry-after header and
+//     retry indefinitely (FreeUsageLimitError: retry-after 37824s observed),
+//     so `--print-logs` stderr is watched for that marker: the run is aborted
+//     early and classified as rate-limit with the parsed cooldown.
 type Executor struct {
 	cfg     config.ModelConfig
 	procMgr *process.Manager
@@ -61,6 +67,22 @@ func (e *Executor) Check(_ context.Context) error {
 }
 
 var reOpencodeModelLine = regexp.MustCompile(`^[A-Za-z0-9._\-]+/[A-Za-z0-9._\-:]+$`)
+
+// reRetryAfter matches the retry-after header value as it appears in
+// opencode's logged API error objects: `"retry-after":"37824"`.
+var reRetryAfter = regexp.MustCompile(`(?i)retry-after\\?"?\s*[:=]\s*\\?"?(\d+)`)
+
+func parseRetryAfterSeconds(text string) int64 {
+	m := reRetryAfter.FindStringSubmatch(text)
+	if m == nil {
+		return 0
+	}
+	var secs int64
+	if _, err := fmt.Sscan(m[1], &secs); err != nil {
+		return 0
+	}
+	return secs
+}
 
 // ListModels queries `opencode models` (plain "provider/model" lines).
 func (e *Executor) ListModels(ctx context.Context) ([]executor.ModelDescriptor, string, error) {
@@ -162,6 +184,17 @@ func (e *Executor) Execute(ctx context.Context, req executor.ExecuteRequest, emi
 	configContent := e.buildConfigContent(req, instructionFile)
 	args := e.buildArgs(req)
 
+	// OpenCode's session retry sleeps for the provider's retry-after header
+	// (e.g. 37824s on FreeUsageLimitError) and retries indefinitely, so a
+	// quota-exhausted run would otherwise hang until the gateway timeout and
+	// never reach error classification / cooldown. Watch the --print-logs
+	// stderr stream for the terminal FreeUsageLimitError marker and abort
+	// early; the failure is then classified as rate-limit with cooldown.
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+	var fatalMu sync.Mutex
+	var fatalLine string
+
 	textParts := make(map[string]partText)
 	var textOrder []string
 	emittedText := make(map[string]struct{})
@@ -187,12 +220,24 @@ func (e *Executor) Execute(ctx context.Context, req executor.ExecuteRequest, emi
 		})
 	}
 
-	res, runErr := e.procMgr.RunStream(ctx, process.RunSpec{
+	res, runErr := e.procMgr.RunStream(runCtx, process.RunSpec{
 		Executable: e.cfg.Executable,
 		Args:       args,
 		WorkDir:    req.WorkDir,
 		HomeDir:    e.cfg.HomeDir,
 		ExtraEnv:   e.buildEnv(configContent),
+		OnStderrLine: func(line []byte) error {
+			if !strings.Contains(string(line), "FreeUsageLimitError") {
+				return nil
+			}
+			fatalMu.Lock()
+			if fatalLine == "" {
+				fatalLine = string(line)
+			}
+			fatalMu.Unlock()
+			cancelRun()
+			return errors.New("opencode free usage limit reached")
+		},
 		// The prompt is a short deterministic instruction referencing staged
 		// files; `opencode run` appends non-TTY stdin to the message.
 		Stdin:          []byte(executor.BuildFileInstruction(req)),
@@ -296,7 +341,29 @@ func (e *Executor) Execute(ctx context.Context, req executor.ExecuteRequest, emi
 	reasoning := joinLastMessageText(reasoningOrder, reasoningParts)
 
 	fail := func(err error, stderr string) (executor.ExecuteResult, error) {
-		execErr := executor.ClassifyCLIError(e.Name(), process.SanitizeOutput(stderr), err, res.ExitCode)
+		fatalMu.Lock()
+		fl := fatalLine
+		fatalMu.Unlock()
+		if fl == "" {
+			fl = stderr
+		}
+		var execErr *executor.ExecError
+		if strings.Contains(fl, "FreeUsageLimitError") {
+			secs := parseRetryAfterSeconds(fl)
+			execErr = &executor.ExecError{
+				Kind:     executor.ErrRateLimit,
+				Code:     "cli_rate_limited",
+				Message:  "opencode free usage limit reached (FreeUsageLimitError); subscribe to OpenCode Go or wait for the quota reset",
+				ExitCode: res.ExitCode,
+				Cause:    errors.New("FreeUsageLimitError"),
+			}
+			if secs > 0 {
+				execErr.RetryAfterSeconds = secs
+				execErr.CooldownSource = "parsed"
+			}
+		} else {
+			execErr = executor.ClassifyCLIError(e.Name(), process.SanitizeOutput(stderr), err, res.ExitCode)
+		}
 		if emit != nil {
 			_ = emit(executor.Event{Type: executor.EventError, Text: execErr.Message, Timestamp: time.Now()})
 		}
@@ -379,8 +446,9 @@ func (e *Executor) buildArgs(req executor.ExecuteRequest) []string {
 	args := []string{
 		"run",
 		"--format", "json",
-		"--pure",     // no external plugins in the isolated worker
-		"--thinking", // surface reasoning parts in the JSON event stream
+		"--pure",       // no external plugins in the isolated worker
+		"--thinking",   // surface reasoning parts in the JSON event stream
+		"--print-logs", // logs go to stderr: lets the adapter spot terminal errors (FreeUsageLimitError) early
 		"--agent", e.agentName(),
 	}
 

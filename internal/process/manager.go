@@ -209,6 +209,12 @@ type RunSpec struct {
 	Stdin          []byte
 	MaxOutputBytes int64
 	OnLine         func(line []byte) error
+	// OnStderrLine, when set, is invoked for each stderr line (in addition to
+	// the capped stderr buffer) from the stderr reader goroutine. Returning an
+	// error kills the process group, like an OnLine error. Lets executors
+	// watch diagnostic logs (e.g. `opencode run --print-logs`) and abort early
+	// on terminal conditions instead of waiting for process exit.
+	OnStderrLine func(line []byte) error
 }
 
 // RunResult holds process completion metadata.
@@ -286,7 +292,23 @@ func (m *Manager) RunStream(ctx context.Context, spec RunSpec) (RunResult, error
 	errWG.Add(1)
 	go func() {
 		defer errWG.Done()
-		_, _ = io.Copy(&stderrBuf, io.LimitReader(stderrPipe, stderrBuf.max+1))
+		if spec.OnStderrLine == nil {
+			_, _ = io.Copy(&stderrBuf, io.LimitReader(stderrPipe, stderrBuf.max+1))
+			return
+		}
+		br := bufio.NewReaderSize(stderrPipe, 64*1024)
+		for {
+			line, readErr := br.ReadString('\n')
+			if len(line) > 0 {
+				_, _ = stderrBuf.Write([]byte(line))
+				if cbErr := spec.OnStderrLine([]byte(line)); cbErr != nil {
+					killGroup()
+				}
+			}
+			if readErr != nil {
+				return
+			}
+		}
 	}()
 
 	stdoutErr := readLinesUnbounded(stdoutPipe, maxOut, func(line []byte) error {
