@@ -9,3 +9,4 @@
 compose.workers.yaml
 workers.models.yaml
 /tmp/
+compose.lan.yaml
