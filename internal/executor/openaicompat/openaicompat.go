@@ -20,6 +20,7 @@ import (
 
 	"cli-ai-gateway/internal/config"
 	"cli-ai-gateway/internal/executor"
+	"cli-ai-gateway/internal/wake"
 )
 
 // Executor adapts any OpenAI-compatible HTTP server (llama.cpp llama-server, vLLM, LM Studio, OpenAI API).
@@ -171,6 +172,20 @@ func (e *Executor) ListModels(ctx context.Context) ([]executor.ModelDescriptor, 
 }
 
 func (e *Executor) Execute(ctx context.Context, req executor.ExecuteRequest, emit executor.EventHandler) (executor.ExecuteResult, error) {
+	// Wake the backing instance first when wake management is configured
+	// for this backend; a no-op for ordinary always-on providers.
+	releaseWake, wakeErr := wake.Default.Ensure(ctx, e.cfg.BaseURL)
+	if wakeErr != nil {
+		execErr := &executor.ExecError{
+			Kind:    executor.ErrExecution,
+			Code:    "wake_failed",
+			Message: wakeErr.Error(),
+			Cause:   wakeErr,
+		}
+		return executor.ExecuteResult{Status: "failed", ExitCode: -1, Error: execErr}, execErr
+	}
+	defer releaseWake()
+
 	modelName := strings.TrimSpace(req.ProviderModel)
 	if modelName == "" {
 		modelName = strings.TrimSpace(e.cfg.Model)

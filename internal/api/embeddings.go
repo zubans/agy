@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"cli-ai-gateway/internal/executor"
+	"cli-ai-gateway/internal/wake"
 )
 
 // embeddingsRegistry is the subset of the executor registry the embeddings
@@ -58,6 +59,12 @@ func (h *EmbeddingsHandler) Embeddings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	base := strings.TrimRight(strings.TrimSpace(info.Config.BaseURL), "/")
+	releaseWake, wakeErr := wake.Default.Ensure(r.Context(), base)
+	if wakeErr != nil {
+		writeError(w, http.StatusBadGateway, "server_error", "embeddings_wake_failed", "Embeddings backend wake failed: "+wakeErr.Error(), nil)
+		return
+	}
+	defer releaseWake()
 	if base == "" {
 		writeError(w, http.StatusBadGateway, "server_error", "embeddings_backend_unconfigured", "Model '"+req.Model+"' has no embeddings backend URL", nil)
 		return

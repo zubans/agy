@@ -18,6 +18,7 @@ import (
 
 	"cli-ai-gateway/internal/executor"
 	"cli-ai-gateway/internal/storage"
+	"cli-ai-gateway/internal/wake"
 )
 
 const (
@@ -479,6 +480,12 @@ func splitAudioChunks(ctx context.Context, srcPath string, totalDur, chunkSec, o
 }
 
 func (r *Registry) callWhisperHTTP(ctx context.Context, backend BackendConfig, filePath, displayFilename, language, prompt string) (string, error) {
+	releaseWake, wakeErr := wake.Default.Ensure(ctx, backend.BaseURL)
+	if wakeErr != nil {
+		return "", fmt.Errorf("whisper wake failed: %w", wakeErr)
+	}
+	defer releaseWake()
+
 	f, err := os.Open(filePath)
 	if err != nil {
 		return "", err
