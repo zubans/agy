@@ -147,3 +147,49 @@ func TestOpenRouterProviderSendsTokenToV1BasePath(t *testing.T) {
 		t.Fatalf("unexpected answer: %+v", res)
 	}
 }
+
+func TestPathStyleBaseURLAppendsResourceWithoutV1(t *testing.T) {
+	ctx := context.Background()
+
+	var sawPath, sawAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawPath = r.URL.Path
+		sawAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"message":       map[string]any{"role": "assistant", "content": "hello from endpoint"},
+				"finish_reason": "stop",
+			}},
+			"usage": map[string]any{"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7},
+		})
+	}))
+	defer srv.Close()
+
+	exec := openaicompat.New(config.ModelConfig{
+		ID:       "qwen4-serverless",
+		Provider: "openai_compatible",
+		BaseURL:  srv.URL + "/qwen4-vast",
+		Model:    "qwen4-35b-a3b",
+		Env:      map[string]string{"OPENAI_API_KEY": "test-token"},
+	})
+
+	res, err := exec.Execute(ctx, executor.ExecuteRequest{
+		RunID:         "run_pathstyle",
+		Model:         "qwen4-serverless",
+		ProviderModel: "qwen4-35b-a3b",
+		Prompt:        "hi",
+	}, nil)
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if sawPath != "/qwen4-vast/chat/completions" {
+		t.Fatalf("expected path /qwen4-vast/chat/completions, got %q", sawPath)
+	}
+	if sawAuth != "Bearer test-token" {
+		t.Fatalf("expected Authorization Bearer test-token, got %q", sawAuth)
+	}
+	if res.Answer != "hello from endpoint" {
+		t.Fatalf("unexpected answer: %+v", res)
+	}
+}

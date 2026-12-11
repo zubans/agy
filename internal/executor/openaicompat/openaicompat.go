@@ -13,6 +13,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -61,7 +62,10 @@ func (e *Executor) Capabilities() executor.Capabilities {
 
 func (e *Executor) endpoint(path string) string {
 	base := strings.TrimRight(strings.TrimSpace(e.cfg.BaseURL), "/")
-	if strings.HasSuffix(base, "/v1") && strings.HasPrefix(path, "/v1/") {
+	if u, err := url.Parse(base); err == nil && u.Path != "" && u.Path != "/" {
+		// Base already carries an API prefix ("/v1", "/api/v1", or a
+		// path-style endpoint segment such as "/<endpoint>"): append the
+		// resource path without its "/v1" segment.
 		return base + strings.TrimPrefix(path, "/v1")
 	}
 	return base + path
