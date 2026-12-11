@@ -259,7 +259,7 @@ func inferContextLength(provider, providerModel, modelID string) int {
 		return 131072
 	case provider == "antigravity" || provider == "claude" || provider == "codex" || provider == "gemini" || provider == "opencode":
 		return 200000
-	case provider == "openai_compatible":
+	case provider == "openai_compatible" || provider == "openrouter":
 		return 131072
 	default:
 		return 0

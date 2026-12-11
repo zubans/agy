@@ -19,7 +19,7 @@ import (
 
 // RegisterAll registers all built-in CLI, Ollama, OpenAI-compatible, and remote-worker adapters on registry.
 func RegisterAll(registry *executor.Registry, procMgr *process.Manager) {
-	for _, provider := range []string{"codex", "antigravity", "gemini", "claude", "opencode", "ollama", "openai_compatible"} {
+	for _, provider := range []string{"codex", "antigravity", "gemini", "claude", "opencode", "ollama", "openai_compatible", "openrouter"} {
 		p := provider
 		registry.RegisterFactory(p, func(m config.ModelConfig) (executor.Executor, error) {
 			local, err := NewLocalExecutor(m, procMgr)
@@ -49,7 +49,7 @@ func NewLocalExecutor(m config.ModelConfig, procMgr *process.Manager) (executor.
 		return opencode.New(m, procMgr), nil
 	case "ollama":
 		return ollama.New(m), nil
-	case "openai_compatible":
+	case "openai_compatible", "openrouter":
 		return openaicompat.New(m), nil
 	default:
 		return nil, fmt.Errorf("unsupported provider %q", m.Provider)

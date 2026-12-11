@@ -436,3 +436,35 @@ models:
 		}
 	}
 }
+
+func TestOpenRouterDefaultBaseURL(t *testing.T) {
+	yamlCfg := `
+auth:
+  keys:
+    - id: dev-key
+      owner_id: alice
+      key: secret-token-1
+models:
+  - id: openrouter
+    provider: openrouter
+    env:
+      OPENROUTER_API_KEY: test-token
+`
+	cfg, err := config.Parse([]byte(yamlCfg))
+	if err != nil {
+		t.Fatalf("Parse openrouter config failed: %v", err)
+	}
+	m, ok := cfg.ModelByID("openrouter")
+	if !ok {
+		t.Fatalf("missing openrouter model")
+	}
+	if config.DefaultOpenRouterBaseURL != "https://routerai.ru/api/v1" {
+		t.Fatalf("unexpected DefaultOpenRouterBaseURL: %q", config.DefaultOpenRouterBaseURL)
+	}
+	if m.BaseURL != config.DefaultOpenRouterBaseURL {
+		t.Fatalf("expected default RouterAI base URL, got %q", m.BaseURL)
+	}
+	if m.Env["OPENROUTER_API_KEY"] != "test-token" {
+		t.Fatalf("expected OPENROUTER_API_KEY from model env, got %q", m.Env["OPENROUTER_API_KEY"])
+	}
+}

@@ -95,6 +95,10 @@ type APIKeyConfig struct {
 	Revoked       bool     `yaml:"revoked"`
 }
 
+// DefaultOpenRouterBaseURL is the RouterAI (OpenRouter-compatible) API base URL
+// used when an `openrouter` provider entry does not specify its own base_url.
+const DefaultOpenRouterBaseURL = "https://routerai.ru/api/v1"
+
 type ModelConfig struct {
 	ID             string            `yaml:"id"`
 	Provider       string            `yaml:"provider"`
@@ -282,6 +286,9 @@ func applyDefaults(cfg *Config) {
 	}
 
 	for i := range cfg.Models {
+		if cfg.Models[i].Provider == "openrouter" && strings.TrimSpace(cfg.Models[i].BaseURL) == "" {
+			cfg.Models[i].BaseURL = DefaultOpenRouterBaseURL
+		}
 		if cfg.Models[i].TimeoutSeconds <= 0 {
 			cfg.Models[i].TimeoutSeconds = cfg.Limits.DefaultTimeoutSeconds
 		}
@@ -463,7 +470,7 @@ func (c *Config) Validate() error {
 					errs = append(errs, fmt.Errorf("models[%d] (%s): invalid worker_url %q", i, m.ID, m.WorkerURL))
 				}
 			}
-		case "ollama", "openai_compatible":
+		case "ollama", "openai_compatible", "openrouter":
 			if strings.TrimSpace(m.BaseURL) == "" {
 				errs = append(errs, fmt.Errorf("models[%d] (%s): base_url is required for %s", i, m.ID, m.Provider))
 			} else if u, err := url.Parse(m.BaseURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
