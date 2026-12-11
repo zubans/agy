@@ -416,6 +416,7 @@ type adminModelView struct {
 	FSAccess       string                `json:"fs_access,omitempty"`
 	Enabled        bool                  `json:"enabled"`
 	Public         bool                  `json:"public"`
+	HasAPIKey      bool                  `json:"has_api_key"`
 	Dynamic        bool                  `json:"dynamic"`
 	Ready          bool                  `json:"ready"`
 	Error          string                `json:"error,omitempty"`
@@ -436,6 +437,7 @@ func toAdminModelView(info executor.ModelInfo, st executor.ExecutorStatus) admin
 		FSAccess:       info.Config.FSAccess,
 		Enabled:        info.Config.EffectiveEnabled(),
 		Public:         info.Config.EffectivePublic(),
+		HasAPIKey:      executor.HasModelAPIKey(info.Config),
 		Dynamic:        info.Dynamic,
 		Ready:          st.Ready,
 		Error:          st.Error,
@@ -460,6 +462,7 @@ func (h *Handler) handleCreateModel(w http.ResponseWriter, r *http.Request) {
 		Executable     string `json:"executable"`
 		BaseURL        string `json:"base_url"`
 		WorkerURL      string `json:"worker_url"`
+		APIKey         string `json:"api_key"`
 		Model          string `json:"model"`
 		TimeoutSeconds int    `json:"timeout_seconds"`
 		MaxConcurrent  int    `json:"max_concurrent"`
@@ -478,7 +481,7 @@ func (h *Handler) handleCreateModel(w http.ResponseWriter, r *http.Request) {
 	if provider == "" {
 		provider = "ollama"
 	}
-	info, err := h.deps.Registry.AddDynamicModel(r.Context(), h.deps.DB.SQL(), config.ModelConfig{
+	modelCfg := config.ModelConfig{
 		ID:             body.ID,
 		Provider:       provider,
 		BaseURL:        body.BaseURL,
@@ -488,7 +491,15 @@ func (h *Handler) handleCreateModel(w http.ResponseWriter, r *http.Request) {
 		MaxConcurrent:  body.MaxConcurrent,
 		Enabled:        body.Enabled,
 		Public:         body.Public,
-	})
+	}
+	if k := strings.TrimSpace(body.APIKey); k != "" {
+		envName := "OPENAI_API_KEY"
+		if provider == "openrouter" {
+			envName = "OPENROUTER_API_KEY"
+		}
+		modelCfg.Env = map[string]string{envName: k}
+	}
+	info, err := h.deps.Registry.AddDynamicModel(r.Context(), h.deps.DB.SQL(), modelCfg)
 	if err != nil {
 		status := http.StatusBadRequest
 		if errors.Is(err, executor.ErrModelAlreadyExists) {
@@ -589,6 +600,14 @@ func (h *Handler) handlePatchModel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		patch.WorkerURL = &s
+	}
+	if v, ok := raw["api_key"]; ok {
+		var s string
+		if err := json.Unmarshal(v, &s); err != nil {
+			writeAdminError(w, http.StatusBadRequest, "invalid_field", "api_key must be string")
+			return
+		}
+		patch.APIKey = &s
 	}
 
 	info, err := h.deps.Registry.UpdateRuntimeModel(r.Context(), h.deps.DB.SQL(), modelID, patch)

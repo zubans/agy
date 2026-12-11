@@ -197,6 +197,35 @@ type ModelPatch struct {
 	Model          *string
 	BaseURL        *string
 	WorkerURL      *string
+	APIKey         *string
+}
+
+// apiKeyEnvName returns the ModelConfig.Env key holding the provider API token.
+func apiKeyEnvName(provider string) string {
+	if provider == "openrouter" {
+		return "OPENROUTER_API_KEY"
+	}
+	return "OPENAI_API_KEY"
+}
+
+// modelAPIKey returns the provider API token configured on cfg, if any.
+func modelAPIKey(cfg config.ModelConfig) string {
+	for _, k := range []string{apiKeyEnvName(cfg.Provider), "OPENROUTER_API_KEY", "ROUTERAI_API_KEY", "OPENAI_API_KEY", "API_KEY"} {
+		if v := strings.TrimSpace(cfg.Env[k]); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// HasModelAPIKey reports whether cfg carries a provider API token (never returns the token itself).
+func HasModelAPIKey(cfg config.ModelConfig) bool { return modelAPIKey(cfg) != "" }
+
+func setModelAPIKey(cfg *config.ModelConfig, key string) {
+	if cfg.Env == nil {
+		cfg.Env = map[string]string{}
+	}
+	cfg.Env[apiKeyEnvName(cfg.Provider)] = key
 }
 
 // ApplyOverrides restores persisted runtime overrides and dynamically added models from SQLite.
@@ -205,7 +234,7 @@ func (r *Registry) ApplyOverrides(ctx context.Context, db *sql.DB) error {
 		return nil
 	}
 	rows, err := db.QueryContext(ctx, `
-		SELECT id, provider, base_url, worker_url, model, enabled, public, timeout_seconds, max_concurrent, dynamic
+		SELECT id, provider, base_url, worker_url, model, enabled, public, timeout_seconds, max_concurrent, dynamic, api_key
 		FROM model_overrides
 		WHERE deleted = 0
 		ORDER BY updated_at ASC
@@ -219,11 +248,12 @@ func (r *Registry) ApplyOverrides(ctx context.Context, db *sql.DB) error {
 		id, provider, baseURL, workerURL, model string
 		enabled, public, timeoutSec, maxConcur  sql.NullInt64
 		dynamic                                 int
+		apiKey                                  string
 	}
 	var loaded []rowData
 	for rows.Next() {
 		var it rowData
-		if err := rows.Scan(&it.id, &it.provider, &it.baseURL, &it.workerURL, &it.model, &it.enabled, &it.public, &it.timeoutSec, &it.maxConcur, &it.dynamic); err != nil {
+		if err := rows.Scan(&it.id, &it.provider, &it.baseURL, &it.workerURL, &it.model, &it.enabled, &it.public, &it.timeoutSec, &it.maxConcur, &it.dynamic, &it.apiKey); err != nil {
 			return err
 		}
 		loaded = append(loaded, it)
@@ -260,9 +290,12 @@ func (r *Registry) ApplyOverrides(ctx context.Context, db *sql.DB) error {
 			}
 			var cfg config.ModelConfig
 			switch it.provider {
-			case "ollama", "openai_compatible":
+			case "ollama", "openai_compatible", "openrouter":
 				if strings.TrimSpace(it.baseURL) == "" {
-					continue
+					if it.provider != "openrouter" {
+						continue
+					}
+					it.baseURL = config.DefaultOpenRouterBaseURL
 				}
 				if it.provider == "ollama" && strings.TrimSpace(it.model) == "" {
 					continue
@@ -277,6 +310,9 @@ func (r *Registry) ApplyOverrides(ctx context.Context, db *sql.DB) error {
 					FSAccess:       "workspace-read",
 					Enabled:        &en,
 					Public:         pubPtr,
+				}
+				if strings.TrimSpace(it.apiKey) != "" {
+					setModelAPIKey(&cfg, strings.TrimSpace(it.apiKey))
 				}
 			case "codex", "antigravity", "gemini", "claude", "opencode":
 				if strings.TrimSpace(it.workerURL) == "" {
@@ -321,11 +357,14 @@ func (r *Registry) ApplyOverrides(ctx context.Context, db *sql.DB) error {
 		if it.model != "" {
 			cfg.Model = it.model
 		}
-		if it.baseURL != "" && (cfg.Provider == "ollama" || cfg.Provider == "openai_compatible") {
+		if it.baseURL != "" && (cfg.Provider == "ollama" || cfg.Provider == "openai_compatible" || cfg.Provider == "openrouter") {
 			cfg.BaseURL = it.baseURL
 		}
 		if it.workerURL != "" && cfg.WorkerURL != "" {
 			cfg.WorkerURL = it.workerURL
+		}
+		if strings.TrimSpace(it.apiKey) != "" {
+			setModelAPIKey(&cfg, strings.TrimSpace(it.apiKey))
 		}
 		_ = r.registerSingleLocked(cfg, existing.Dynamic)
 	}
@@ -370,13 +409,19 @@ func (r *Registry) UpdateRuntimeModel(ctx context.Context, db *sql.DB, id string
 		cfg.Model = trimmed
 	}
 	if patch.BaseURL != nil {
-		if cfg.Provider != "ollama" && cfg.Provider != "openai_compatible" {
-			return ModelInfo{}, fmt.Errorf("%w: base_url can only be changed for ollama or openai_compatible models", ErrInvalidModelConfig)
+		if cfg.Provider != "ollama" && cfg.Provider != "openai_compatible" && cfg.Provider != "openrouter" {
+			return ModelInfo{}, fmt.Errorf("%w: base_url can only be changed for ollama, openai_compatible, or openrouter models", ErrInvalidModelConfig)
 		}
 		if err := validateHTTPURL("base_url", *patch.BaseURL); err != nil {
 			return ModelInfo{}, err
 		}
 		cfg.BaseURL = strings.TrimSpace(*patch.BaseURL)
+	}
+	if patch.APIKey != nil && strings.TrimSpace(*patch.APIKey) != "" {
+		if cfg.Provider != "ollama" && cfg.Provider != "openai_compatible" && cfg.Provider != "openrouter" {
+			return ModelInfo{}, fmt.Errorf("%w: api_key can only be set for ollama, openai_compatible, or openrouter models", ErrInvalidModelConfig)
+		}
+		setModelAPIKey(&cfg, strings.TrimSpace(*patch.APIKey))
 	}
 	if patch.WorkerURL != nil {
 		if strings.TrimSpace(cfg.WorkerURL) == "" {
@@ -421,8 +466,11 @@ func (r *Registry) AddDynamicModel(ctx context.Context, db *sql.DB, cfg config.M
 	}
 
 	switch cfg.Provider {
-	case "ollama", "openai_compatible":
+	case "ollama", "openai_compatible", "openrouter":
 		cfg.WorkerURL = ""
+		if cfg.Provider == "openrouter" && cfg.BaseURL == "" {
+			cfg.BaseURL = config.DefaultOpenRouterBaseURL
+		}
 		if err := validateHTTPURL("base_url", cfg.BaseURL); err != nil {
 			return ModelInfo{}, err
 		}
@@ -438,7 +486,7 @@ func (r *Registry) AddDynamicModel(ctx context.Context, db *sql.DB, cfg config.M
 			cfg.WorkerToken = strings.TrimSpace(os.Getenv("GATEWAY_WORKER_TOKEN"))
 		}
 	default:
-		return ModelInfo{}, fmt.Errorf("%w: dynamic registration only supports ollama, openai_compatible, or remote CLI worker providers", ErrInvalidModelConfig)
+		return ModelInfo{}, fmt.Errorf("%w: dynamic registration only supports ollama, openai_compatible, openrouter, or remote CLI worker providers", ErrInvalidModelConfig)
 	}
 
 	if cfg.TimeoutSeconds <= 0 {
@@ -549,8 +597,8 @@ func persistModelOverride(ctx context.Context, db *sql.DB, cfg config.ModelConfi
 		pubInt = 1
 	}
 	_, err := db.ExecContext(ctx, `
-		INSERT INTO model_overrides (id, provider, base_url, worker_url, model, enabled, public, timeout_seconds, max_concurrent, dynamic, deleted, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO model_overrides (id, provider, base_url, worker_url, model, enabled, public, timeout_seconds, max_concurrent, dynamic, deleted, api_key, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			provider = excluded.provider,
 			base_url = excluded.base_url,
@@ -562,8 +610,9 @@ func persistModelOverride(ctx context.Context, db *sql.DB, cfg config.ModelConfi
 			max_concurrent = excluded.max_concurrent,
 			dynamic = excluded.dynamic,
 			deleted = excluded.deleted,
+			api_key = CASE WHEN excluded.api_key = '' THEN model_overrides.api_key ELSE excluded.api_key END,
 			updated_at = excluded.updated_at
-	`, cfg.ID, cfg.Provider, cfg.BaseURL, cfg.WorkerURL, cfg.Model, enInt, pubInt, cfg.TimeoutSeconds, cfg.MaxConcurrent, dynInt, delInt, time.Now().Unix())
+	`, cfg.ID, cfg.Provider, cfg.BaseURL, cfg.WorkerURL, cfg.Model, enInt, pubInt, cfg.TimeoutSeconds, cfg.MaxConcurrent, dynInt, delInt, modelAPIKey(cfg), time.Now().Unix())
 	return err
 }
 

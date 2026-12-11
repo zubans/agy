@@ -421,7 +421,7 @@ func (rn *Runner) executeAttempt(
 		cancel()
 	}()
 
-	isNativeToolHTTP := cand.Info.Config.Provider == "ollama" || cand.Info.Config.Provider == "openai_compatible"
+	isNativeToolHTTP := cand.Info.Config.Provider == "ollama" || cand.Info.Config.Provider == "openai_compatible" || cand.Info.Config.Provider == "openrouter"
 	instructions := in.Instructions
 	if !isNativeToolHTTP && in.Generation.JSONMode {
 		const jsonRule = "Respond with a valid JSON object only, without surrounding prose or markdown fences."

@@ -39,7 +39,12 @@ func New(cfg config.ModelConfig) *Executor {
 	}
 }
 
-func (e *Executor) Name() string { return "openai_compatible" }
+func (e *Executor) Name() string {
+	if p := strings.TrimSpace(e.cfg.Provider); p != "" {
+		return p
+	}
+	return "openai_compatible"
+}
 
 func (e *Executor) Capabilities() executor.Capabilities {
 	return executor.Capabilities{
@@ -64,7 +69,7 @@ func (e *Executor) endpoint(path string) string {
 
 func (e *Executor) apiKey() string {
 	if e.cfg.Env != nil {
-		for _, k := range []string{"OPENAI_API_KEY", "API_KEY"} {
+		for _, k := range []string{"OPENROUTER_API_KEY", "ROUTERAI_API_KEY", "OPENAI_API_KEY", "API_KEY"} {
 			if v := strings.TrimSpace(e.cfg.Env[k]); v != "" {
 				return v
 			}

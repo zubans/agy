@@ -98,3 +98,52 @@ func TestOpenAICompatListModelsAndStreamingToolCalls(t *testing.T) {
 		t.Fatalf("Round 2 unexpected: sawToolRole=%v res=%+v", sawToolRole, res2)
 	}
 }
+
+func TestOpenRouterProviderSendsTokenToV1BasePath(t *testing.T) {
+	ctx := context.Background()
+
+	var sawPath, sawAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawPath = r.URL.Path
+		sawAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"message":       map[string]any{"role": "assistant", "content": "hello from routerai"},
+				"finish_reason": "stop",
+			}},
+			"usage": map[string]any{"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7},
+		})
+	}))
+	defer srv.Close()
+
+	exec := openaicompat.New(config.ModelConfig{
+		ID:       "openrouter",
+		Provider: "openrouter",
+		BaseURL:  srv.URL + "/api/v1",
+		Model:    "some/model",
+		Env:      map[string]string{"OPENROUTER_API_KEY": "test-token"},
+	})
+	if exec.Name() != "openrouter" {
+		t.Fatalf("expected provider name openrouter, got %q", exec.Name())
+	}
+
+	res, err := exec.Execute(ctx, executor.ExecuteRequest{
+		RunID:         "run_routerai",
+		Model:         "openrouter",
+		ProviderModel: "some/model",
+		Prompt:        "hi",
+	}, nil)
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if sawPath != "/api/v1/chat/completions" {
+		t.Fatalf("expected path /api/v1/chat/completions, got %q", sawPath)
+	}
+	if sawAuth != "Bearer test-token" {
+		t.Fatalf("expected Authorization Bearer test-token, got %q", sawAuth)
+	}
+	if res.Answer != "hello from routerai" {
+		t.Fatalf("unexpected answer: %+v", res)
+	}
+}
