@@ -221,6 +221,15 @@ func modelAPIKey(cfg config.ModelConfig) string {
 // HasModelAPIKey reports whether cfg carries a provider API token (never returns the token itself).
 func HasModelAPIKey(cfg config.ModelConfig) bool { return modelAPIKey(cfg) != "" }
 
+// APIKeyForModel returns the provider API token configured for a model, if any.
+func (r *Registry) APIKeyForModel(modelID string) (string, bool) {
+	info, ok := r.Get(modelID)
+	if !ok {
+		return "", false
+	}
+	return modelAPIKey(info.Config), true
+}
+
 func setModelAPIKey(cfg *config.ModelConfig, key string) {
 	if cfg.Env == nil {
 		cfg.Env = map[string]string{}

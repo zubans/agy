@@ -64,6 +64,7 @@ func NewRouter(deps Dependencies) http.Handler {
 	responses := NewResponsesHandler(runner)
 	chat := NewChatHandler(runner)
 	media := NewMediaHandler(deps.Files, deps.Tools)
+	embeddings := NewEmbeddingsHandler(deps.Registry)
 
 	v1Mux := http.NewServeMux()
 	v1Mux.HandleFunc("GET /v1/models", models.List)
@@ -74,6 +75,7 @@ func NewRouter(deps Dependencies) http.Handler {
 	v1Mux.HandleFunc("DELETE /v1/files/{file_id}", files.Delete)
 	v1Mux.HandleFunc("POST /v1/responses", responses.Create)
 	v1Mux.HandleFunc("POST /v1/chat/completions", chat.Create)
+	v1Mux.HandleFunc("POST /v1/embeddings", embeddings.Embeddings)
 	v1Mux.HandleFunc("POST /v1/audio/transcriptions", media.AudioTranscriptions)
 	v1Mux.HandleFunc("POST /v1/audio/speech", media.AudioSpeech)
 	v1Mux.HandleFunc("POST /v1/images/generations", media.ImageGenerations)
