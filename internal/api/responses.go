@@ -233,12 +233,12 @@ func executeResponseFlow(
 }
 
 func parseResponsesRequest(body io.Reader) (parsedResponsesReq, string, string, string) {
-	raw, err := io.ReadAll(io.LimitReader(body, 10*1024*1024+1))
+	raw, err := io.ReadAll(io.LimitReader(body, 50*1024*1024+1))
 	if err != nil {
 		return parsedResponsesReq{}, "", "invalid_json", "Failed to read request body"
 	}
-	if len(raw) > 10*1024*1024 {
-		return parsedResponsesReq{}, "", "request_too_large", "JSON request body exceeds 10 MiB limit"
+	if len(raw) > 50*1024*1024 {
+		return parsedResponsesReq{}, "", "request_too_large", "JSON request body exceeds 50 MiB limit"
 	}
 
 	var fields map[string]json.RawMessage

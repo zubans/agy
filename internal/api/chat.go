@@ -240,12 +240,12 @@ func (h *ChatHandler) Create(w http.ResponseWriter, r *http.Request) {
 }
 
 func parseChatRequest(body io.Reader) (parsedChatReq, string, string, string) {
-	raw, err := io.ReadAll(io.LimitReader(body, 10*1024*1024+1))
+	raw, err := io.ReadAll(io.LimitReader(body, 50*1024*1024+1))
 	if err != nil {
 		return parsedChatReq{}, "", "invalid_json", "Failed to read request body"
 	}
-	if len(raw) > 10*1024*1024 {
-		return parsedChatReq{}, "", "request_too_large", "JSON request body exceeds 10 MiB limit"
+	if len(raw) > 50*1024*1024 {
+		return parsedChatReq{}, "", "request_too_large", "JSON request body exceeds 50 MiB limit"
 	}
 
 	var fields map[string]json.RawMessage
