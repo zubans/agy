@@ -23,7 +23,7 @@ const (
 	defaultWorkerListen    = ":9090"
 	defaultMaxUploadBytes  = 100 * 1024 * 1024
 	defaultShutdownTimeout = 30 * time.Second
-	maxMetaPartBytes       = 1 * 1024 * 1024
+	maxMetaPartBytes       = 10 * 1024 * 1024
 )
 
 // ServerConfig configures an isolated CLI worker HTTP service running inside a dedicated container.
