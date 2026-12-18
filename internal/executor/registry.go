@@ -208,8 +208,8 @@ func apiKeyEnvName(provider string) string {
 	return "OPENAI_API_KEY"
 }
 
-// modelAPIKey returns the provider API token configured on cfg, if any.
-func modelAPIKey(cfg config.ModelConfig) string {
+// ModelAPIKey returns the provider API token configured on cfg, if any.
+func ModelAPIKey(cfg config.ModelConfig) string {
 	for _, k := range []string{apiKeyEnvName(cfg.Provider), "OPENROUTER_API_KEY", "ROUTERAI_API_KEY", "OPENAI_API_KEY", "API_KEY"} {
 		if v := strings.TrimSpace(cfg.Env[k]); v != "" {
 			return v
@@ -217,6 +217,8 @@ func modelAPIKey(cfg config.ModelConfig) string {
 	}
 	return ""
 }
+
+func modelAPIKey(cfg config.ModelConfig) string { return ModelAPIKey(cfg) }
 
 // HasModelAPIKey reports whether cfg carries a provider API token (never returns the token itself).
 func HasModelAPIKey(cfg config.ModelConfig) bool { return modelAPIKey(cfg) != "" }
