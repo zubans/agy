@@ -259,13 +259,17 @@ func (r *Registry) TranscribeAudioFileWithBackend(ctx context.Context, ownerID, 
 	// If not already split into chunks, transcode containers like .webm/.ogg/.opus
 	// into 16kHz mono 16-bit PCM WAV when ffmpeg is available so strict STT providers
 	// (e.g. Cohere Transcribe) can detect and decode the format reliably.
+	transcodeNote := "skipped"
 	if !chunked && needsAudioTranscode(rec.Filename, srcPath) {
-		if _, ffErr := exec.LookPath("ffmpeg"); ffErr == nil {
-			if dir, wavPath, tcErr := transcodeAudioToWAV(ctx, srcPath); tcErr == nil {
-				cleanupDir = dir
-				chunkPaths = []string{wavPath}
-				chunked = true
-			}
+		if _, ffErr := exec.LookPath("ffmpeg"); ffErr != nil {
+			transcodeNote = "no_ffmpeg"
+		} else if dir, wavPath, tcErr := transcodeAudioToWAV(ctx, srcPath); tcErr != nil {
+			transcodeNote = "err:" + tcErr.Error()
+		} else {
+			cleanupDir = dir
+			chunkPaths = []string{wavPath}
+			chunked = true
+			transcodeNote = "wav_ok"
 		}
 	}
 	if cleanupDir != "" {
@@ -278,7 +282,7 @@ func (r *Registry) TranscribeAudioFileWithBackend(ctx context.Context, ownerID, 
 		if chunked {
 			displayName = filepath.Base(cp)
 		}
-		txt, err := r.callWhisperHTTP(ctx, backend, cp, displayName, language, prompt)
+		txt, err := r.callWhisperHTTP(ctx, backend, cp, displayName, language, prompt, transcodeNote)
 		if err != nil {
 			return ToolOutput{}, err
 		}
@@ -538,9 +542,9 @@ func transcodeAudioToWAV(ctx context.Context, srcPath string) (string, string, e
 		"-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
 		outPath,
 	)
-	if err := cmd.Run(); err != nil {
+	if out, err := cmd.CombinedOutput(); err != nil {
 		_ = os.RemoveAll(tmpDir)
-		return "", "", err
+		return "", "", fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return tmpDir, outPath, nil
 }
@@ -566,21 +570,30 @@ func audioContentType(filename string) string {
 
 var quoteEscaper = strings.NewReplacer("\\", "\\\\", `"`, "\\\"")
 
-func (r *Registry) callWhisperHTTP(ctx context.Context, backend BackendConfig, filePath, displayFilename, language, prompt string) (string, error) {
+func (r *Registry) callWhisperHTTP(ctx context.Context, backend BackendConfig, filePath, displayFilename, language, prompt, transcodeNote string) (string, error) {
 	f, err := os.Open(filePath)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
 
+	var headBuf [16]byte
+	headN, _ := io.ReadFull(f, headBuf[:])
+	_, _ = f.Seek(0, io.SeekStart)
+	var fileBytes int64
+	if st, stErr := f.Stat(); stErr == nil {
+		fileBytes = st.Size()
+	}
+
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
 	if displayFilename == "" {
 		displayFilename = filepath.Base(filePath)
 	}
+	fileCT := audioContentType(displayFilename)
 	h := make(textproto.MIMEHeader)
 	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename="%s"`, quoteEscaper.Replace(displayFilename)))
-	h.Set("Content-Type", audioContentType(displayFilename))
+	h.Set("Content-Type", fileCT)
 	part, err := mw.CreatePart(h)
 	if err != nil {
 		return "", err
@@ -631,7 +644,8 @@ func (r *Registry) callWhisperHTTP(ctx context.Context, backend BackendConfig, f
 		return "", err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("whisper backend HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return "", fmt.Errorf("whisper backend HTTP %d [file=%s ct=%s bytes=%d head=%x transcode=%s]: %s",
+			resp.StatusCode, displayFilename, fileCT, fileBytes, headBuf[:headN], transcodeNote, strings.TrimSpace(string(raw)))
 	}
 	var parsed struct {
 		Text string `json:"text"`
