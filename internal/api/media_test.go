@@ -19,7 +19,7 @@ import (
 )
 
 func TestAudioTranscriptions_RoutesByModelOverride(t *testing.T) {
-	var gotPath, gotAuth, gotModel string
+	var gotPath, gotAuth, gotModel, gotFileCT string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
 		gotAuth = r.Header.Get("Authorization")
@@ -29,6 +29,9 @@ func TestAudioTranscriptions_RoutesByModelOverride(t *testing.T) {
 			return
 		}
 		gotModel = r.FormValue("model")
+		if fhs := r.MultipartForm.File["file"]; len(fhs) > 0 {
+			gotFileCT = fhs[0].Header.Get("Content-Type")
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"text":"routed ok"}`))
 	}))
@@ -103,6 +106,9 @@ func TestAudioTranscriptions_RoutesByModelOverride(t *testing.T) {
 	}
 	if gotModel != "cohere/transcribe-2-nano" {
 		t.Fatalf("expected upstream model cohere/transcribe-2-nano, got %q", gotModel)
+	}
+	if gotFileCT != "audio/wav" {
+		t.Fatalf("expected file part Content-Type audio/wav, got %q", gotFileCT)
 	}
 	var resp struct {
 		Text string `json:"text"`
