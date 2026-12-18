@@ -256,14 +256,14 @@ func (r *Registry) TranscribeAudioFileWithBackend(ctx context.Context, ownerID, 
 			}
 		}
 	}
-	// If not already split into MP3 chunks, transcode containers like .webm/.ogg/.opus
-	// into 16kHz mono MP3 when ffmpeg is available so strict STT providers (e.g. Cohere)
-	// can decode them reliably.
+	// If not already split into chunks, transcode containers like .webm/.ogg/.opus
+	// into 16kHz mono 16-bit PCM WAV when ffmpeg is available so strict STT providers
+	// (e.g. Cohere Transcribe) can detect and decode the format reliably.
 	if !chunked && needsAudioTranscode(rec.Filename, srcPath) {
 		if _, ffErr := exec.LookPath("ffmpeg"); ffErr == nil {
-			if dir, mp3Path, tcErr := transcodeAudioToMP3(ctx, srcPath); tcErr == nil {
+			if dir, wavPath, tcErr := transcodeAudioToWAV(ctx, srcPath); tcErr == nil {
 				cleanupDir = dir
-				chunkPaths = []string{mp3Path}
+				chunkPaths = []string{wavPath}
 				chunked = true
 			}
 		}
@@ -524,18 +524,18 @@ func needsAudioTranscode(displayFilename, srcPath string) bool {
 	}
 }
 
-func transcodeAudioToMP3(ctx context.Context, srcPath string) (string, string, error) {
+func transcodeAudioToWAV(ctx context.Context, srcPath string) (string, string, error) {
 	tmpDir, err := os.MkdirTemp("", "agy-audio-transcode-*")
 	if err != nil {
 		return "", "", err
 	}
-	outPath := filepath.Join(tmpDir, "audio.mp3")
+	outPath := filepath.Join(tmpDir, "audio.wav")
 	cmdCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(cmdCtx, "ffmpeg",
 		"-y", "-hide_banner", "-loglevel", "error",
 		"-i", srcPath,
-		"-vn", "-ac", "1", "-ar", "16000", "-b:a", "64k",
+		"-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
 		outPath,
 	)
 	if err := cmd.Run(); err != nil {
