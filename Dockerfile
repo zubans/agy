@@ -27,6 +27,10 @@ COPY --from=build /out/cli-ai-gateway /usr/local/bin/cli-ai-gateway
 # Thin HTTP gateway router & Web Admin (holds zero CLI binaries locally).
 FROM base-runtime AS gateway
 
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ffmpeg \
+ && rm -rf /var/lib/apt/lists/*
+
 COPY --from=build /out/cli-ai-client /usr/local/bin/cli-ai-client
 COPY configs/config.docker.yaml /etc/cli-ai-gateway/config.yaml
 

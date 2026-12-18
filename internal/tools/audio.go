@@ -9,6 +9,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -242,6 +243,7 @@ func (r *Registry) TranscribeAudioFileWithBackend(ctx context.Context, ownerID, 
 	}
 
 	chunkPaths := []string{srcPath}
+	chunked := false
 	var cleanupDir string
 	if info, err := probeAudioFile(ctx, srcPath); err == nil {
 		if dur, ok := info["duration_sec"].(float64); ok && dur > defaultAudioChunkSec {
@@ -249,7 +251,20 @@ func (r *Registry) TranscribeAudioFileWithBackend(ctx context.Context, ownerID, 
 				if dir, chunks, splitErr := splitAudioChunks(ctx, srcPath, dur, defaultAudioChunkSec, defaultAudioOverlapSec); splitErr == nil && len(chunks) > 0 {
 					cleanupDir = dir
 					chunkPaths = chunks
+					chunked = true
 				}
+			}
+		}
+	}
+	// If not already split into MP3 chunks, transcode containers like .webm/.ogg/.opus
+	// into 16kHz mono MP3 when ffmpeg is available so strict STT providers (e.g. Cohere)
+	// can decode them reliably.
+	if !chunked && needsAudioTranscode(rec.Filename, srcPath) {
+		if _, ffErr := exec.LookPath("ffmpeg"); ffErr == nil {
+			if dir, mp3Path, tcErr := transcodeAudioToMP3(ctx, srcPath); tcErr == nil {
+				cleanupDir = dir
+				chunkPaths = []string{mp3Path}
+				chunked = true
 			}
 		}
 	}
@@ -259,7 +274,11 @@ func (r *Registry) TranscribeAudioFileWithBackend(ctx context.Context, ownerID, 
 
 	var parts []string
 	for _, cp := range chunkPaths {
-		txt, err := r.callWhisperHTTP(ctx, backend, cp, rec.Filename, language, prompt)
+		displayName := rec.Filename
+		if chunked {
+			displayName = filepath.Base(cp)
+		}
+		txt, err := r.callWhisperHTTP(ctx, backend, cp, displayName, language, prompt)
 		if err != nil {
 			return ToolOutput{}, err
 		}
@@ -492,6 +511,61 @@ func splitAudioChunks(ctx context.Context, srcPath string, totalDur, chunkSec, o
 	return tmpDir, chunks, nil
 }
 
+func needsAudioTranscode(displayFilename, srcPath string) bool {
+	ext := strings.ToLower(filepath.Ext(displayFilename))
+	if ext == "" {
+		ext = strings.ToLower(filepath.Ext(srcPath))
+	}
+	switch ext {
+	case ".mp3", ".wav", ".flac":
+		return false
+	default:
+		return true
+	}
+}
+
+func transcodeAudioToMP3(ctx context.Context, srcPath string) (string, string, error) {
+	tmpDir, err := os.MkdirTemp("", "agy-audio-transcode-*")
+	if err != nil {
+		return "", "", err
+	}
+	outPath := filepath.Join(tmpDir, "audio.mp3")
+	cmdCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(cmdCtx, "ffmpeg",
+		"-y", "-hide_banner", "-loglevel", "error",
+		"-i", srcPath,
+		"-vn", "-ac", "1", "-ar", "16000", "-b:a", "64k",
+		outPath,
+	)
+	if err := cmd.Run(); err != nil {
+		_ = os.RemoveAll(tmpDir)
+		return "", "", err
+	}
+	return tmpDir, outPath, nil
+}
+
+func audioContentType(filename string) string {
+	switch strings.ToLower(filepath.Ext(filename)) {
+	case ".mp3":
+		return "audio/mpeg"
+	case ".wav":
+		return "audio/wav"
+	case ".flac":
+		return "audio/flac"
+	case ".ogg", ".oga", ".opus":
+		return "audio/ogg"
+	case ".m4a", ".mp4":
+		return "audio/mp4"
+	case ".webm":
+		return "audio/webm"
+	default:
+		return "application/octet-stream"
+	}
+}
+
+var quoteEscaper = strings.NewReplacer("\\", "\\\\", `"`, "\\\"")
+
 func (r *Registry) callWhisperHTTP(ctx context.Context, backend BackendConfig, filePath, displayFilename, language, prompt string) (string, error) {
 	f, err := os.Open(filePath)
 	if err != nil {
@@ -504,7 +578,10 @@ func (r *Registry) callWhisperHTTP(ctx context.Context, backend BackendConfig, f
 	if displayFilename == "" {
 		displayFilename = filepath.Base(filePath)
 	}
-	part, err := mw.CreateFormFile("file", displayFilename)
+	h := make(textproto.MIMEHeader)
+	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename="%s"`, quoteEscaper.Replace(displayFilename)))
+	h.Set("Content-Type", audioContentType(displayFilename))
+	part, err := mw.CreatePart(h)
 	if err != nil {
 		return "", err
 	}
