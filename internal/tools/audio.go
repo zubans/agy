@@ -197,13 +197,27 @@ func (t *audioTranscribeTool) Execute(ctx context.Context, runCtx RunContext, ra
 
 // TranscribeAudioFile executes STT (callable both as a model tool and via POST /v1/audio/transcriptions).
 func (r *Registry) TranscribeAudioFile(ctx context.Context, ownerID, fileID, language, prompt string) (ToolOutput, error) {
+	return r.TranscribeAudioFileWithBackend(ctx, ownerID, fileID, language, prompt, nil)
+}
+
+// TranscribeAudioFileWithBackend executes STT, optionally routing directly to an explicit
+// OpenAI-compatible backend instead of the global "whisper" tool backend.
+func (r *Registry) TranscribeAudioFileWithBackend(ctx context.Context, ownerID, fileID, language, prompt string, override *BackendConfig) (ToolOutput, error) {
 	rec, srcPath, err := r.resolveOwnedAudioPath(ctx, ownerID, fileID)
 	if err != nil {
 		return ToolOutput{}, err
 	}
 
-	backend, hasBackend := r.getBackend(ctx, "whisper")
-	useWhisper := hasBackend && backend.Enabled && strings.TrimSpace(backend.BaseURL) != ""
+	var backend BackendConfig
+	var useWhisper bool
+	if override != nil && strings.TrimSpace(override.BaseURL) != "" {
+		backend = *override
+		useWhisper = true
+	} else {
+		var hasBackend bool
+		backend, hasBackend = r.getBackend(ctx, "whisper")
+		useWhisper = hasBackend && backend.Enabled && strings.TrimSpace(backend.BaseURL) != ""
+	}
 
 	if !useWhisper {
 		invoker := r.getInvoker()
@@ -513,7 +527,11 @@ func (r *Registry) callWhisperHTTP(ctx context.Context, backend BackendConfig, f
 	}
 
 	endpoint := strings.TrimRight(backend.BaseURL, "/")
-	if !strings.HasSuffix(endpoint, "/audio/transcriptions") {
+	switch {
+	case strings.HasSuffix(endpoint, "/audio/transcriptions"):
+	case strings.HasSuffix(endpoint, "/v1"):
+		endpoint += "/audio/transcriptions"
+	default:
 		endpoint += "/v1/audio/transcriptions"
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, &body)

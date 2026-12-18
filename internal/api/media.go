@@ -1,13 +1,18 @@
 package api
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"time"
 
+	"cli-ai-gateway/internal/auth"
+	"cli-ai-gateway/internal/executor"
+	"cli-ai-gateway/internal/pools"
 	"cli-ai-gateway/internal/storage"
 	"cli-ai-gateway/internal/tools"
 )
@@ -17,12 +22,14 @@ import (
 //   - POST /v1/audio/speech
 //   - POST /v1/images/generations
 type MediaHandler struct {
-	files *storage.FileStore
-	tools *tools.Registry
+	files    *storage.FileStore
+	tools    *tools.Registry
+	registry *executor.Registry
+	pools    *pools.Store
 }
 
-func NewMediaHandler(files *storage.FileStore, toolReg *tools.Registry) *MediaHandler {
-	return &MediaHandler{files: files, tools: toolReg}
+func NewMediaHandler(files *storage.FileStore, toolReg *tools.Registry, registry *executor.Registry, poolStore *pools.Store) *MediaHandler {
+	return &MediaHandler{files: files, tools: toolReg, registry: registry, pools: poolStore}
 }
 
 func (h *MediaHandler) AudioTranscriptions(w http.ResponseWriter, r *http.Request) {
@@ -42,6 +49,7 @@ func (h *MediaHandler) AudioTranscriptions(w http.ResponseWriter, r *http.Reques
 	var (
 		uploaded storage.FileRecord
 		hasFile  bool
+		model    string
 		language string
 		prompt   string
 	)
@@ -71,6 +79,10 @@ func (h *MediaHandler) AudioTranscriptions(w http.ResponseWriter, r *http.Reques
 			}
 			uploaded = rec
 			hasFile = true
+		case "model":
+			b, _ := io.ReadAll(io.LimitReader(part, 256))
+			_ = part.Close()
+			model = strings.TrimSpace(string(b))
 		case "language":
 			b, _ := io.ReadAll(io.LimitReader(part, 64))
 			_ = part.Close()
@@ -91,7 +103,18 @@ func (h *MediaHandler) AudioTranscriptions(w http.ResponseWriter, r *http.Reques
 		_ = h.files.Delete(r.Context(), principal.OwnerID, uploaded.ID)
 	}()
 
-	out, err := h.tools.TranscribeAudioFile(r.Context(), principal.OwnerID, uploaded.ID, language, prompt)
+	var override *tools.BackendConfig
+	if model != "" && h.registry != nil {
+		ov, errStatus, errType, errCode, errMsg := h.resolveAudioBackend(r.Context(), principal, model)
+		if errStatus != 0 {
+			p := "model"
+			writeError(w, errStatus, errType, errCode, errMsg, &p)
+			return
+		}
+		override = ov
+	}
+
+	out, err := h.tools.TranscribeAudioFileWithBackend(r.Context(), principal.OwnerID, uploaded.ID, language, prompt, override)
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, "invalid_request_error", "transcription_failed", err.Error(), nil)
 		return
@@ -99,6 +122,68 @@ func (h *MediaHandler) AudioTranscriptions(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{
 		"text": out.Text,
 	})
+}
+
+func (h *MediaHandler) resolveAudioBackend(ctx context.Context, principal auth.Principal, modelID string) (*tools.BackendConfig, int, string, string, string) {
+	buildOverride := func(target pools.ResolvedTarget) *tools.BackendConfig {
+		cfg := target.Info.Config
+		if cfg.Provider != "openai_compatible" && cfg.Provider != "openrouter" {
+			return nil
+		}
+		baseURL := strings.TrimSpace(cfg.BaseURL)
+		if baseURL == "" {
+			return nil
+		}
+		upstreamModel := strings.TrimSpace(target.ProviderModel)
+		if upstreamModel == "" {
+			upstreamModel = strings.TrimSpace(cfg.Model)
+		}
+		if upstreamModel == "" {
+			upstreamModel = modelID
+		}
+		return &tools.BackendConfig{
+			Key:     target.ProviderID,
+			Enabled: true,
+			BaseURL: baseURL,
+			APIKey:  executor.ModelAPIKey(cfg),
+			Model:   upstreamModel,
+		}
+	}
+
+	if h.pools != nil {
+		if pm, err := h.pools.GetPublishedModel(ctx, modelID); err == nil {
+			if !pm.Enabled {
+				return nil, http.StatusNotFound, "invalid_request_error", "model_not_found", fmt.Sprintf("Model %q not found", modelID)
+			}
+			if !principal.AllowsModel(pm.ID) {
+				return nil, http.StatusForbidden, "permission_error", "model_not_allowed", fmt.Sprintf("API key is not permitted to use model %q", modelID)
+			}
+			sel, selErr := h.pools.ResolveCandidates(ctx, h.registry, pm.ID)
+			if selErr == nil && len(sel.Candidates) > 0 {
+				for _, cand := range sel.Candidates {
+					if ov := buildOverride(cand); ov != nil {
+						return ov, 0, "", "", ""
+					}
+				}
+			}
+			return nil, 0, "", "", ""
+		}
+	}
+
+	if info, ok := h.registry.Get(modelID); ok {
+		if !principal.AllowsModel(info.Config.ID) {
+			return nil, http.StatusForbidden, "permission_error", "model_not_allowed", fmt.Sprintf("API key is not permitted to use model %q", modelID)
+		}
+		ov := buildOverride(pools.ResolvedTarget{
+			PublishedModelID: info.Config.ID,
+			ProviderID:       info.Config.ID,
+			ProviderModel:    info.Config.Model,
+			Info:             info,
+		})
+		return ov, 0, "", "", ""
+	}
+
+	return nil, 0, "", "", ""
 }
 
 func (h *MediaHandler) AudioSpeech(w http.ResponseWriter, r *http.Request) {

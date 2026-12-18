@@ -63,7 +63,7 @@ func NewRouter(deps Dependencies) http.Handler {
 
 	responses := NewResponsesHandler(runner)
 	chat := NewChatHandler(runner)
-	media := NewMediaHandler(deps.Files, deps.Tools)
+	media := NewMediaHandler(deps.Files, deps.Tools, deps.Registry, deps.Pools)
 
 	v1Mux := http.NewServeMux()
 	v1Mux.HandleFunc("GET /v1/models", models.List)
