@@ -94,17 +94,28 @@ ENV HOME=/var/lib/cli-gateway/home \
 
 # OpenCode CLI worker (version pinned: the `run --format json` event shape
 # and the OPENCODE_CONFIG_CONTENT config format are version-specific).
-# Installed via the official standalone-binary installer like claude/agy:
-# the binary is self-contained and ripgrep (for the grep tool) comes from apt.
+# Downloaded directly from GitHub Releases (opencode.ai/install v2 only serves
+# npm packages starting from 1.16.0, which do not include pinned 1.3.10).
+# Ripgrep (for the grep tool) comes from apt.
 FROM worker-base AS worker-opencode
 
 ARG OPENCODE_VERSION=1.3.10
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ripgrep \
  && rm -rf /var/lib/apt/lists/* \
- && HOME=/root bash -c "curl -fsSL https://opencode.ai/install | bash -s -- --version ${OPENCODE_VERSION} --no-modify-path" \
- && install -m 755 /root/.opencode/bin/opencode /usr/local/bin/opencode \
- && rm -rf /root/.opencode
+ && arch="$(uname -m)" \
+ && case "${arch}" in \
+      x86_64) opencode_arch="x64" ;; \
+      aarch64|arm64) opencode_arch="arm64" ;; \
+      *) echo "Unsupported architecture: ${arch}" >&2; exit 1 ;; \
+    esac \
+ && mkdir -p /tmp/opencode \
+ && curl -fsSL "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE_VERSION}/opencode-linux-${opencode_arch}.tar.gz" \
+    | tar -xzf - -C /tmp/opencode \
+ && opencode_bin="$(find /tmp/opencode -type f -name opencode | head -n 1)" \
+ && test -n "${opencode_bin}" \
+ && install -m 755 "${opencode_bin}" /usr/local/bin/opencode \
+ && rm -rf /tmp/opencode
 
 USER gateway
 ENV HOME=/var/lib/cli-gateway/home \
